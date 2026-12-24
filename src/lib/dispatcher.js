@@ -144,12 +144,7 @@ export function createDispatcher({
     if (log.pending) await settlePending(log.pending);
     const { journalRetentionDays: days } = await getConfig();
     if (Number.isSafeInteger(days) && days > 0) {
-      const expired = await journal.prune(clock(), days, log.cursor);
-      if (expired > 0) {
-        const message = `Juhebot deleted ${expired} expired message(s) that had not been processed.`;
-        console.info(message);
-        await alert(message);
-      }
+      await journal.prune(clock(), days, log.cursor);
     }
     for await (const next of journal.readCommitted(log.cursor)) await processRecord(next);
     await log.compact();

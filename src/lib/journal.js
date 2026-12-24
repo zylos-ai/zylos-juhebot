@@ -160,24 +160,24 @@ export async function openJournal(directory, {
     prune(now, retentionDays, cursor) {
       const operation = tail.then(async () => {
         const cutoff = new Date(now - retentionDays * 86_400_000).toISOString().slice(0, 10) + '.jsonl';
-        let removed = 0;
-        for (const filename of committed.keys()) {
-          if (filename >= cutoff) continue;
-          const file = path.join(directory, filename);
-          let unprocessed = 0;
-          if (!cursor || filename >= cursor.filename) {
-            const start = filename === cursor?.filename ? cursor.offset : 0;
-            for await (const line of readLines(file, { start })) {
-              const record = parseLine(line);
-              if (record?.notifyType === 1010 || record?.notifyType === 1011) unprocessed += 1;
-            }
+        const expired = [...committed.keys()].filter(filename => filename < cutoff);
+        let unprocessed = 0;
+        for (const filename of expired) {
+          if (cursor && filename < cursor.filename) continue;
+          const start = filename === cursor?.filename ? cursor.offset : 0;
+          for await (const line of readLines(path.join(directory, filename), { start, limit: committed.get(filename) })) {
+            const record = parseLine(line);
+            if (record?.notifyType === 1010 || record?.notifyType === 1011) unprocessed += 1;
           }
-          await unlink(file);
+        }
+        if (unprocessed > 0) {
+          console.info(`Juhebot journal cleanup will delete ${unprocessed} unprocessed messages.`);
+        }
+        for (const filename of expired) {
+          await unlink(path.join(directory, filename));
           committed.delete(filename);
           if (fileToRecover === filename) fileToRecover = undefined;
-          removed += unprocessed;
         }
-        return removed;
       });
       tail = operation.catch(() => {});
       return operation;

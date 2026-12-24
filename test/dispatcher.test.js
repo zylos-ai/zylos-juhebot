@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { appendFile, mkdtemp, rm, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -190,11 +191,18 @@ test('expired journal files are removed before unprocessed records can be delive
   fixture.advance(8 * day);
   await fixture.append(journal, { notify_type: 1004 }, 1004);
   await fixture.append(journal, { ...ownerMessage, msg_id: '3', content: 'fresh' });
+  const expiredFile = path.join(fixture.directory, 'journal', '2026-01-02.jsonl');
+  const logs = [];
+  t.mock.method(console, 'info', message => logs.push({ message, fileExists: existsSync(expiredFile) }));
   await dispatcher.run();
   assert.deepEqual(events, [1004]);
   assert.equal(fixture.inputs.length, 2);
   assert.match(fixture.inputs[1].content, /fresh/);
   assert.equal(log.cursor.filename, '2026-01-10.jsonl');
   assert.deepEqual(await readdir(path.join(fixture.directory, 'journal')), ['2026-01-10.jsonl']);
-  assert.deepEqual(fixture.notices, ['Juhebot deleted 1 expired message(s) that had not been processed.']);
+  assert.deepEqual(logs, [{
+    message: 'Juhebot journal cleanup will delete 1 unprocessed messages.',
+    fileExists: true,
+  }]);
+  assert.equal(fixture.notices.length, 0);
 });
