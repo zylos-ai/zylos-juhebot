@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdtemp, rm, writeFile, readdir } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, writeFile, readdir, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -34,7 +34,8 @@ async function setup(t, options = {}) {
     const journal = await openJournal(path.join(directory, 'journal'), { clock, warn: () => {} });
     const log = await openDispatchLog(path.join(directory, 'state'), clock, async text => notices.push(text));
     const dispatcher = createDispatcher({
-      journal, log, getConfig: async () => config, clock,
+      journal, log, getConfig: async () => config,
+      getRetentionDays: () => config.journalRetentionDays, clock,
       deliver: async input => { inputs.push(input); return 'stored'; },
       notice: async text => notices.push(text),
       ...options,
@@ -150,13 +151,18 @@ test('quotes of the connected account trigger group delivery and only private no
     requestRetryNotice: async endpoint => responses.push(endpoint),
   });
   const { journal, dispatcher } = await fixture.start();
-  const quote = sender => '<appmsg><type>57</type><refermsg><fromusr>' + sender + '</fromusr></refermsg></appmsg>';
+  // Live structure unverified: the callback documentation only identifies
+  // content as a string. These samples exercise both candidate sender fields.
+  const quote = (from, chat) => '<appmsg><type>57</type><refermsg><fromusr>' + from + '</fromusr>'
+    + (chat ? '<chatusr>' + chat + '</chatusr>' : '') + '</refermsg></appmsg>';
   const group = { is_chatroom_msg: 1, chatroom: room, chatroom_sender: 'wxid_allowed', msg_type: 49 };
-  await fixture.append(journal, { ...group, msg_id: '2', content: quote('wxid_other') });
-  await fixture.append(journal, { ...group, msg_id: '3', content: quote('wxid_bot') });
+  await fixture.append(journal, { ...group, msg_id: '2', content: quote('wxid_bot', 'wxid_other') });
+  await fixture.append(journal, { ...group, msg_id: '3', content: quote(room, 'wxid_bot') });
+  await fixture.append(journal, { ...group, msg_id: '4', content: quote('wxid_bot') });
   await fixture.append(journal, ownerMessage);
   await dispatcher.run();
-  assert.deepEqual(delivered.map(packet => packet.endpoint), ['test|room:12345@chatroom|msg:3', 'test|to:wxid_owner']);
+  assert.deepEqual(delivered.map(packet => packet.endpoint), ['test|room:12345@chatroom|msg:3',
+    'test|room:12345@chatroom|msg:4', 'test|to:wxid_owner']);
   assert.deepEqual(responses, ['test|to:wxid_owner']);
 });
 
@@ -205,4 +211,52 @@ test('expired journal files are removed before unprocessed records can be delive
     fileExists: true,
   }]);
   assert.equal(fixture.notices.length, 0);
+});
+
+test('idle polling reads retention settings hourly without locking owner configuration', async t => {
+  let retentionReads = 0;
+  let ownerReads = 0;
+  const fixture = await setup(t, {
+    getRetentionDays: () => { retentionReads += 1; return 7; },
+    getConfig: async () => { ownerReads += 1; return fixture.config; },
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await dispatcher.run();
+  fixture.advance(3599_000);
+  await dispatcher.run();
+  assert.equal(retentionReads, 1);
+  assert.equal(ownerReads, 0);
+  fixture.advance(1000);
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  assert.equal(retentionReads, 2);
+  assert.equal(ownerReads, 1);
+  assert.equal(fixture.inputs.length, 1);
+});
+
+test('externally removed journal files do not block newer records during reading or cleanup', async t => {
+  const fixture = await setup(t);
+  const { journal, dispatcher } = await fixture.start();
+  await fixture.append(journal, ownerMessage);
+  await unlink(path.join(fixture.directory, 'journal', '2026-01-02.jsonl'));
+  await dispatcher.run();
+  fixture.advance(day);
+  await fixture.append(journal, ownerMessage);
+  await unlink(path.join(fixture.directory, 'journal', '2026-01-03.jsonl'));
+  fixture.advance(8 * day);
+  await fixture.append(journal, { ...ownerMessage, msg_id: '3', content: 'fresh' });
+  await dispatcher.run();
+  assert.equal(fixture.inputs.length, 1);
+  assert.match(fixture.inputs[0].content, /fresh/);
+});
+
+test('a cleanup error logs a warning and leaves normal dispatch available', async t => {
+  const fixture = await setup(t);
+  const { journal, dispatcher } = await fixture.start();
+  journal.prune = async () => { throw Object.assign(new Error('cleanup failed'), { code: 'EACCES' }); };
+  const warn = t.mock.method(console, 'warn', () => {});
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  assert.deepEqual(warn.mock.calls[0].arguments, ['Juhebot journal cleanup failed', 'EACCES']);
+  assert.equal(fixture.inputs.length, 1);
 });

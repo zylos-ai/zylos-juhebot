@@ -149,11 +149,15 @@ export async function openJournal(directory, {
       for (const [filename, limit] of [...committed].sort(([a], [b]) => a.localeCompare(b))) {
         if (cursor && filename < cursor.filename) continue;
         const start = filename === cursor?.filename ? cursor.offset : 0;
-        for await (const line of readLines(path.join(directory, filename), { start, limit })) {
-          yield {
-            record: parseLine(line),
-            position: { filename, offset: line.offset + line.bytes.length + Number(line.complete) },
-          };
+        try {
+          for await (const line of readLines(path.join(directory, filename), { start, limit })) {
+            yield {
+              record: parseLine(line),
+              position: { filename, offset: line.offset + line.bytes.length + Number(line.complete) },
+            };
+          }
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
         }
       }
     },
@@ -165,16 +169,22 @@ export async function openJournal(directory, {
         for (const filename of expired) {
           if (cursor && filename < cursor.filename) continue;
           const start = filename === cursor?.filename ? cursor.offset : 0;
-          for await (const line of readLines(path.join(directory, filename), { start, limit: committed.get(filename) })) {
-            const record = parseLine(line);
-            if (record?.notifyType === 1010 || record?.notifyType === 1011) unprocessed += 1;
+          try {
+            for await (const line of readLines(path.join(directory, filename), { start, limit: committed.get(filename) })) {
+              const record = parseLine(line);
+              if (record?.notifyType === 1010 || record?.notifyType === 1011) unprocessed += 1;
+            }
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
           }
         }
         if (unprocessed > 0) {
           console.info(`Juhebot journal cleanup will delete ${unprocessed} unprocessed messages.`);
         }
         for (const filename of expired) {
-          await unlink(path.join(directory, filename));
+          await unlink(path.join(directory, filename)).catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+          });
           committed.delete(filename);
           if (fileToRecover === filename) fileToRecover = undefined;
         }

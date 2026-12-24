@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { createServer } from 'node:http';
+import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { sendToC4 } from './lib/bridge.js';
 import { DATA_DIR, readConfig } from './lib/config.js';
 import { openDispatchLog } from './lib/dispatch-log.js';
@@ -10,37 +12,20 @@ import { openJournal } from './lib/journal.js';
 import { notifyOwner, readOwnerConfig } from './lib/owner.js';
 import { createReceiver } from './lib/receiver.js';
 
-async function main() {
+export async function main({ port = 3497 } = {}) {
   if (!readConfig().enabled) return;
 
-  const journal = await openJournal(path.join(DATA_DIR, 'journal'));
-  let dispatcher;
-  try {
-    const log = await openDispatchLog(path.join(DATA_DIR, 'state'), Date.now, async message => {
-      await notifyOwner(message).catch(() => console.warn('Juhebot owner notice failed'));
-    });
-    dispatcher = createDispatcher({
-      journal, log, getConfig: readOwnerConfig, deliver: sendToC4, notice: notifyOwner,
-      requestRetryNotice: async () => console.warn('Juhebot private message was not stored in Core'),
-      handleEvent: async ({ notifyType }) => console.info('Juhebot callback event received', notifyType),
-    });
-  } catch {
-    await notifyOwner('Juhebot could not recover dispatcher state. Inbound messages remain in the journal.')
-      .catch(() => console.warn('Juhebot owner notice failed'));
-  }
-  const receive = createReceiver({
-    getConfig() {
-      const config = readConfig();
-      return config.enabled ? config : {};
-    },
-    journal,
-  });
-
+  let receive;
   const server = createServer((request, response) => {
     response.setHeader('X-Robots-Tag', 'noindex, nofollow');
     if (request.url.startsWith('/juhebot/media/')) {
       request.resume();
       response.writeHead(501).end('Juhebot media delivery is unavailable');
+      return;
+    }
+    if (!receive) {
+      request.resume();
+      response.writeHead(503).end();
       return;
     }
     receive(request, response).catch(() => {
@@ -49,17 +34,54 @@ async function main() {
       response.end();
     });
   });
-  server.on('error', (error) => {
+  let stopping = false;
+  const stop = () => {
+    stopping = true;
+    server.close();
+  };
+  const listening = once(server, 'listening');
+  server.listen(port, '127.0.0.1');
+  await listening;
+  server.on('error', error => {
     console.error('Juhebot listener error', error.code);
     process.exitCode = 1;
+    stop();
   });
-  server.listen(3497, '127.0.0.1', () => console.log('Juhebot callback listener is ready'));
-  let stopping = false;
   for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () => {
-      stopping = true;
-      server.close();
+    process.once(signal, stop);
+  }
+
+  let journal;
+  try {
+    journal = await openJournal(path.join(DATA_DIR, 'journal'));
+    receive = createReceiver({
+      getConfig() {
+        const config = readConfig();
+        return config.enabled ? config : {};
+      },
+      journal,
     });
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  if (stopping) return;
+  console.log('Juhebot callback listener is ready');
+
+  let dispatcher;
+  try {
+    const log = await openDispatchLog(path.join(DATA_DIR, 'state'), Date.now, async message => {
+      await notifyOwner(message).catch(() => console.warn('Juhebot owner notice failed'));
+    });
+    dispatcher = createDispatcher({
+      journal, log, getConfig: readOwnerConfig, getRetentionDays: () => readConfig().journalRetentionDays,
+      deliver: sendToC4, notice: notifyOwner,
+      requestRetryNotice: async () => console.warn('Juhebot private message was not stored in Core'),
+      handleEvent: async ({ notifyType }) => console.info('Juhebot callback event received', notifyType),
+    });
+  } catch {
+    await notifyOwner('Juhebot could not recover dispatcher state. Inbound messages remain in the journal.')
+      .catch(() => console.warn('Juhebot owner notice failed'));
   }
   while (dispatcher && !stopping) {
     try {
@@ -76,7 +98,9 @@ async function main() {
   }
 }
 
-main().catch(() => {
-  console.error('Failed to start Juhebot');
-  process.exitCode = 1;
-});
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch(error => {
+    console.error('Failed to start Juhebot', error.code ?? '');
+    process.exitCode = 1;
+  });
+}
