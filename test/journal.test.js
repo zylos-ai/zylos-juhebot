@@ -65,6 +65,41 @@ test('the next append truncates a half-written record in the same journal instan
   ]);
 });
 
+test('the journal reader only sees committed bytes while an append is in flight', { timeout: 3000 }, async t => {
+  const dir = await createDirectory(t);
+  let signalPartialWrite;
+  const partialWritten = new Promise(resolve => { signalPartialWrite = resolve; });
+  let resumeWrite;
+  const allowCompletion = new Promise(resolve => { resumeWrite = resolve; });
+  let pauseWrite = false;
+  const journal = await openJournal(dir, {
+    clock: () => time,
+    writeBatch: async (handle, payload) => {
+      if (!pauseWrite) return handle.writeFile(payload, 'utf8');
+      const halfway = Math.floor(payload.length / 2);
+      await handle.writeFile(payload.slice(0, halfway), 'utf8');
+      signalPartialWrite();
+      await allowCompletion;
+      await handle.writeFile(payload.slice(halfway), 'utf8');
+    },
+  });
+  await journal.append(['first']);
+  pauseWrite = true;
+  const pending = journal.append(['second']);
+  try {
+    await Promise.race([pending, partialWritten]);
+    const visible = [];
+    for await (const { record } of journal.readCommitted()) visible.push(record?.item);
+    assert.deepEqual(visible, ['first']);
+  } finally {
+    resumeWrite();
+    await pending;
+  }
+  const visible = [];
+  for await (const { record } of journal.readCommitted()) visible.push(record.item);
+  assert.deepEqual(visible, ['first', 'second']);
+});
+
 for (const tail of ['{"seq":4}', '{"seq":\n']) {
   test(`recovery truncates a final invalid line (${JSON.stringify(tail)}) and warns about corrupt middle lines`, async t => {
     const dir = await createDirectory(t);

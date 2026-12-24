@@ -26,10 +26,5 @@
   "engines": {
     "node": ">=20.0.0"
   },
-  "dependencies": {},
-  "maintainers": [
-    {
-      "name": "gavin.yang"
-    }
-  ]
+  "dependencies": {}
 }

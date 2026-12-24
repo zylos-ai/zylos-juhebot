@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add authenticated Juhebot callbacks, a durable event journal, and an API client.
+- Dispatch authorized inbound messages with durable disposition records, group history, and explicit owner binding.
 
 ### Changed
 - Classify Juhebot API failures by delivery outcome, lock the persistent rate limiter on Linux and macOS, and require callback tokens of at least 32 URL-safe characters.

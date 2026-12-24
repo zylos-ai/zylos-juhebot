@@ -2,7 +2,7 @@
 /**
  * Print the session group for a reply endpoint (communication components).
  * Usage: node scripts/session-group.js <endpoint>
- * Success: group name on stdout, exit 0; empty output means the overall group.
+ * Success: group name on stdout, exit 0.
  * Failure: message on stderr, nothing on stdout, exit 1.
  */
 import { sessionGroupFromEndpoint } from '../src/lib/session-group.js';
@@ -14,7 +14,7 @@ if (args.length !== 1) {
 }
 try {
   const group = sessionGroupFromEndpoint(args[0]);
-  if (group) process.stdout.write(`${group}\n`);
+  process.stdout.write(`${group}\n`);
 } catch (err) {
   console.error(`Error: ${err.message}`);
   process.exit(1);

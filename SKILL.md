@@ -67,8 +67,14 @@ actual signature and test callback headers require verification in the
 real-account test stage. The API base is explicitly configured until the
 provider hostname is confirmed.
 
-The current implementation receives and journals authenticated callbacks.
-Message dispatch, outbound delivery and the media endpoint are pending.
+The component journals authenticated callbacks and dispatches allowed inbound
+messages. Group messages wake an agent only when they mention or quote the
+connected account. Outbound delivery and the media endpoint are pending.
+
+Set the owner before accepting private messages. Use
+`node src/admin.js recent-senders` to find a WeChat ID and
+`node src/admin.js set-owner <wxid>` to bind it. Use
+`node src/admin.js reset-owner` to clear the binding.
 
 ## Sending Files
 
