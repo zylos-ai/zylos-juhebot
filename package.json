@@ -1,0 +1,35 @@
+{
+  "name": "zylos-juhebot",
+  "version": "0.1.0",
+  "description": "A Zylos communication component for personal WeChat via Juhebot",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "homepage": "https://github.com/zylos-ai/zylos-juhebot#readme",
+  "bugs": {
+    "url": "https://github.com/zylos-ai/zylos-juhebot/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zylos-ai/zylos-juhebot.git"
+  },
+  "keywords": [
+    "zylos",
+    "juhebot",
+    "agent"
+  ],
+  "author": "Zylos AI",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {},
+  "maintainers": [
+    {
+      "name": "gavin.yang"
+    }
+  ]
+}
