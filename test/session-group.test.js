@@ -31,7 +31,15 @@ test('CLI failure exits 1 with nothing on stdout, never as empty output', () => 
     err => err.status === 1 && err.stdout.toString() === '' && /Error:/.test(err.stderr.toString()));
 });
 
-// Replace with this platform's mapping table: every conversation type maps to its
-// group ('' for the overall group, otherwise isValidSessionGroup), and invalid
-// endpoints throw (CLI exit 1).
-test.todo('maps each conversation type to its session group');
+test('maps private and group endpoints and ignores the group message ID', () => {
+  for (const [endpoint, expected] of [
+    ['test|to:wxid_owner@openim', 'dm-test:wxid_owner:openim'],
+    ['test|room:12345@chatroom|msg:001', 'group-test:12345:chatroom'],
+  ]) {
+    assert.equal(execFileSync(process.execPath, [script, endpoint], { encoding: 'utf8' }), expected + '\n');
+  }
+  for (const endpoint of ['TEST|to:wxid', 'test|room:not-a-number@chatroom|msg:1', 'test|to:' + 'a'.repeat(100)]) {
+    assert.throws(() => execFileSync(process.execPath, [script, endpoint], { stdio: 'pipe' }),
+      error => error.status === 1 && error.stdout.length === 0);
+  }
+});

@@ -34,5 +34,24 @@ export function isValidSessionGroup(name) {
  * @throws {Error} When the conversation cannot be mapped (never return '' for that)
  */
 export function sessionGroupFromEndpoint(endpoint) {
-  throw new Error('sessionGroupFromEndpoint not implemented');
+  return parseAddress(endpoint).sessionGroup;
+}
+
+export const WECHAT_ID = /^[A-Za-z0-9_.@-]+$/;
+
+export function parseAddress(endpoint) {
+  const dm = /^([a-z0-9-]+)\|to:([A-Za-z0-9_.@-]+)$/.exec(endpoint);
+  const group = /^([a-z0-9-]+)\|room:(\d+)@chatroom(?:\|msg:([A-Za-z0-9_.:-]+))?$/.exec(endpoint);
+  if (!dm && !group) throw new Error('Invalid Juhebot reply address');
+  const [, account, target] = dm ?? group;
+  const sessionGroup = dm
+    ? 'dm-' + account + ':' + target.replaceAll('@', ':')
+    : 'group-' + account + ':' + target + ':chatroom';
+  if (!isValidSessionGroup(sessionGroup)) throw new Error('Invalid Juhebot session group');
+  return {
+    account,
+    target: dm ? target : target + '@chatroom',
+    group: Boolean(group),
+    sessionGroup,
+  };
 }

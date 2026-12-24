@@ -1,14 +1,15 @@
 import { createReadStream } from 'node:fs';
-import { mkdir, open, readdir, stat } from 'node:fs/promises';
+import { mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { isUserSender } from './access.js';
 
 const JOURNAL_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
 const NEWLINE = 0x0a;
 
-async function* readLines(filePath) {
+export async function* readLines(filePath, { start: offset = 0, limit } = {}) {
   let fragments = [];
-  let offset = 0;
-  for await (const chunk of createReadStream(filePath)) {
+  if (limit !== undefined && offset >= limit) return;
+  for await (const chunk of createReadStream(filePath, { start: offset, end: limit === undefined ? undefined : limit - 1 })) {
     let start = 0;
     for (let end = chunk.indexOf(NEWLINE); end !== -1; end = chunk.indexOf(NEWLINE, start)) {
       fragments.push(chunk.subarray(start, end));
@@ -25,7 +26,7 @@ async function* readLines(filePath) {
   }
 }
 
-function parseLine(line) {
+export function parseLine(line) {
   if (!line.complete) return null;
   try {
     const record = JSON.parse(line.bytes.toString('utf8'));
@@ -33,6 +34,33 @@ function parseLine(line) {
   } catch {
     return null;
   }
+}
+
+export async function readRecentSenders(directory, config, limit) {
+  const senders = new Map();
+  const files = await readdir(directory).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const filename of files.filter(name => JOURNAL_FILE.test(name)).sort()) {
+    try {
+      for await (const line of readLines(path.join(directory, filename))) {
+        const record = parseLine(line);
+        if (record?.guid !== config.account?.guid || ![1010, 1011].includes(record?.notifyType)) continue;
+        const item = record.item ?? {};
+        const group = item.is_chatroom_msg === 1;
+        const wxid = group ? item.chatroom_sender : item.from_username;
+        if (!isUserSender(wxid, config.account?.wxid)) continue;
+        senders.delete(wxid);
+        senders.set(wxid, { wxid, nickname: item.nickname ?? '', ...(group ? { room: item.chatroom } : {}) });
+        if (senders.size > limit) senders.delete(senders.keys().next().value);
+      }
+    } catch (error) {
+      // A retention sweep can remove the file after it was listed.
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return [...senders.values()].reverse();
 }
 
 async function recoverFile(directory, filename, warn) {
@@ -71,8 +99,10 @@ export async function openJournal(directory, {
 } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   let seq = 0;
+  const committed = new Map();
   for (const filename of (await readdir(directory)).filter(name => JOURNAL_FILE.test(name)).sort()) {
     seq = Math.max(seq, await recoverFile(directory, filename, warn));
+    committed.set(filename, (await stat(path.join(directory, filename))).size);
   }
 
   let tail = Promise.resolve();
@@ -81,6 +111,7 @@ export async function openJournal(directory, {
   async function appendBatch(items, receivedAt, { notifyType, guid }) {
     if (fileToRecover) {
       seq = Math.max(seq, await recoverFile(directory, fileToRecover, warn));
+      committed.set(fileToRecover, (await stat(path.join(directory, fileToRecover))).size);
       fileToRecover = undefined;
     }
     const filename = receivedAt.slice(0, 10) + '.jsonl';
@@ -102,8 +133,10 @@ export async function openJournal(directory, {
       } finally {
         await journalDirectory.close();
       }
+      committed.set(filename, (await file.stat()).size);
     } catch (error) {
       fileToRecover = filename;
+      if (!committed.has(filename)) committed.set(filename, 0);
       throw error;
     } finally {
       await file.close();
@@ -112,6 +145,43 @@ export async function openJournal(directory, {
   }
 
   return {
+    async *readCommitted(cursor) {
+      for (const [filename, limit] of [...committed].sort(([a], [b]) => a.localeCompare(b))) {
+        if (cursor && filename < cursor.filename) continue;
+        const start = filename === cursor?.filename ? cursor.offset : 0;
+        for await (const line of readLines(path.join(directory, filename), { start, limit })) {
+          yield {
+            record: parseLine(line),
+            position: { filename, offset: line.offset + line.bytes.length + Number(line.complete) },
+          };
+        }
+      }
+    },
+    prune(now, retentionDays, cursor) {
+      const operation = tail.then(async () => {
+        const cutoff = new Date(now - retentionDays * 86_400_000).toISOString().slice(0, 10) + '.jsonl';
+        let removed = 0;
+        for (const filename of committed.keys()) {
+          if (filename >= cutoff) continue;
+          const file = path.join(directory, filename);
+          let unprocessed = 0;
+          if (!cursor || filename >= cursor.filename) {
+            const start = filename === cursor?.filename ? cursor.offset : 0;
+            for await (const line of readLines(file, { start })) {
+              const record = parseLine(line);
+              if (record?.notifyType === 1010 || record?.notifyType === 1011) unprocessed += 1;
+            }
+          }
+          await unlink(file);
+          committed.delete(filename);
+          if (fileToRecover === filename) fileToRecover = undefined;
+          removed += unprocessed;
+        }
+        return removed;
+      });
+      tail = operation.catch(() => {});
+      return operation;
+    },
     append(items, metadata = {}) {
       if (items.length === 0) return Promise.resolve();
       const receivedAt = new Date(clock()).toISOString();
