@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add authenticated Juhebot callbacks, a durable event journal, and an API client.
 
 ### Changed
+- Classify Juhebot API failures by delivery outcome, lock the persistent rate limiter on Linux and macOS, and require callback tokens of at least 32 URL-safe characters.
 - Explicit test-file matching, helpers under `test/helpers/`, and development rules for test naming and discovery.
 
 ### Added

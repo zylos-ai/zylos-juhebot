@@ -50,7 +50,7 @@ config:
       description: Juhebot application secret
       sensitive: true
     - name: JUHEBOT_CALLBACK_TOKEN
-      description: Random secret used in the webhook path
+      description: Random webhook path secret of at least 32 URL-safe characters
       sensitive: true
 
 dependencies:
@@ -69,3 +69,7 @@ provider hostname is confirmed.
 
 The current implementation receives and journals authenticated callbacks.
 Message dispatch, outbound delivery and the media endpoint are pending.
+
+## Sending Files
+
+File and image delivery will become available in MR-3.

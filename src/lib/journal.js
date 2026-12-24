@@ -64,7 +64,11 @@ async function recoverFile(directory, filename, warn) {
   return lastSeq;
 }
 
-export async function openJournal(directory, { clock = Date.now, warn = console.warn } = {}) {
+export async function openJournal(directory, {
+  clock = Date.now,
+  warn = console.warn,
+  writeBatch = (file, payload) => file.writeFile(payload, 'utf8'),
+} = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   let seq = 0;
   for (const filename of (await readdir(directory)).filter(name => JOURNAL_FILE.test(name)).sort()) {
@@ -90,7 +94,7 @@ export async function openJournal(directory, { clock = Date.now, warn = console.
 
     const file = await open(path.join(directory, filename), 'a', 0o600);
     try {
-      await file.writeFile(payload, 'utf8');
+      await writeBatch(file, payload);
       await file.sync();
       const journalDirectory = await open(directory, 'r');
       try {

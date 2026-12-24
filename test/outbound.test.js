@@ -183,19 +183,19 @@ test('a packet without attachments behaves like argv input', async () => {
   assert.deepEqual((await run({ argv: ['chat-1', '[MEDIA:image]/tmp/a.png'] })).calls, media);
 });
 
-test('send.js reads the packet from stdin when given no arguments', () => {
+test('send.js explicitly refuses an outbound text packet before MR-3', () => {
   const result = spawnSync(process.execPath, [path.join(root, 'scripts/send.js')],
-    { input: packet({ version: 2 }), encoding: 'utf8', timeout: 10_000 });
+    { input: packet(), encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Unsupported delivery packet version/);
+  assert.equal(result.stderr, 'Juhebot outbound delivery is unavailable\n');
 });
 
-test('the send.js stub sets no location check: attachments reach sendWithAttachments', t => {
+test('send.js explicitly refuses an outbound attachment packet before MR-3', t => {
   const files = tempFiles(t, 1);
   const result = spawnSync(process.execPath, [path.join(root, 'scripts/send.js')],
     { input: packet({ attachments: files }), encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /sendWithAttachments not implemented/);
+  assert.equal(result.stderr, 'Juhebot outbound delivery is unavailable\n');
 });
 
 test('SKILL.md declares stdin delivery and attachments at the top level and never shows --attach', () => {

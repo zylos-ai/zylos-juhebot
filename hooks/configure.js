@@ -27,7 +27,7 @@ try {
   }
   const base = new URL(config.api_base);
   if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/'
-      || base.search || base.hash || !/^[A-Za-z0-9_-]+$/.test(config.callback_token)) {
+      || base.search || base.hash || !/^[A-Za-z0-9_-]{32,}$/.test(config.callback_token)) {
     throw new Error('Invalid API base or callback token');
   }
 

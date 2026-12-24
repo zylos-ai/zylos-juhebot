@@ -1,22 +1,71 @@
-import { execFile } from 'node:child_process';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
-const execute = promisify(execFile);
 const modulePath = fileURLToPath(import.meta.url);
 const PER_MINUTE = 30;
 const TOKEN_INTERVAL = 60_000 / PER_MINUTE;
 
+// Port the lock handoff in zylos-core cli/lib/config-lock.js. The helper keeps
+// descriptor 3 open until the bucket update completes, including on macOS.
+const PERL_LOCK_SCRIPT = String.raw`
+use strict;
+use warnings;
+use Fcntl qw(:flock F_SETFD);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
+my $timeout = shift @ARGV;
+open(my $lock, '<&=3') or exit 73;
+my $deadline = clock_gettime(CLOCK_MONOTONIC) + $timeout;
+while (!flock($lock, LOCK_EX | LOCK_NB)) {
+  exit 75 if clock_gettime(CLOCK_MONOTONIC) >= $deadline;
+  sleep(0.01);
+}
+fcntl($lock, F_SETFD, 0) or exit 73;
+exec @ARGV;
+exit 73;
+`;
+
+function runLockedUpdate(lockFd, command) {
+  const options = { stdio: ['ignore', 'pipe', 'ignore', lockFd] };
+  let child;
+  if (process.platform === 'linux') {
+    child = spawn('flock', ['--exclusive', '--no-fork', '--conflict-exit-code', '75',
+      '--timeout', '3', '/proc/self/fd/3', ...command], options);
+  } else if (process.platform === 'darwin') {
+    child = spawn('/usr/bin/perl', ['-e', PERL_LOCK_SCRIPT, '3', ...command], options);
+  } else {
+    throw new Error('Juhebot API rate limit lock is unavailable on this platform');
+  }
+
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => child.kill(), 5000).unref();
+    let output = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.once('error', cause => reject(new Error('Juhebot API rate limit lock is unavailable', { cause })));
+    child.once('close', code => {
+      clearTimeout(timeout);
+      if (code === 0 && (output === 'allowed\n' || output === 'limited\n')) {
+        resolve(output === 'allowed\n');
+      } else if (code === 75) {
+        reject(new Error('Timed out waiting for the Juhebot API rate limit lock'));
+      } else {
+        reject(new Error('Juhebot API rate limit lock or bucket update failed'));
+      }
+    });
+  });
+}
+
 export async function reserveToken(stateDirectory, account, now = Date.now()) {
   await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
   const stateFile = path.join(stateDirectory, 'ratelimit.json');
-  const { stdout } = await execute('flock', [
-    '-w', '3', `${stateFile}.lock`,
-    process.execPath, modulePath, stateFile, account, String(now),
-  ], { timeout: 5000 });
-  return stdout.trim() === 'allowed';
+  const lock = await open(`${stateFile}.lock`, 'a', 0o600);
+  try {
+    return await runLockedUpdate(lock.fd, [process.execPath, modulePath, stateFile, account, String(now)]);
+  } finally {
+    await lock.close();
+  }
 }
 
 async function updateBucket(file, account, now) {
