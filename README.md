@@ -1,7 +1,7 @@
 # zylos-juhebot
 
-Zylos communication component: personal WeChat (incl. group chats) via Juhebot.
+A Zylos communication component for personal WeChat via Juhebot.
 
-Component owner: gavin.yang
+Component maintainer: gavin.yang.
 
-Status: under development. Plan and review in the OpenMax topic; code arrives via pull requests.
+Phase one is under development. The test suite uses mock Juhebot responses.
