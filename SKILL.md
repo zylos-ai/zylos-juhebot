@@ -72,4 +72,4 @@ Message dispatch, outbound delivery and the media endpoint are pending.
 
 ## Sending Files
 
-File and image delivery will become available in MR-3.
+File and image delivery are currently unavailable.

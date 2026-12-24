@@ -183,14 +183,14 @@ test('a packet without attachments behaves like argv input', async () => {
   assert.deepEqual((await run({ argv: ['chat-1', '[MEDIA:image]/tmp/a.png'] })).calls, media);
 });
 
-test('send.js explicitly refuses an outbound text packet before MR-3', () => {
+test('send.js refuses an outbound text packet while delivery is unavailable', () => {
   const result = spawnSync(process.execPath, [path.join(root, 'scripts/send.js')],
     { input: packet(), encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 1);
   assert.equal(result.stderr, 'Juhebot outbound delivery is unavailable\n');
 });
 
-test('send.js explicitly refuses an outbound attachment packet before MR-3', t => {
+test('send.js refuses an outbound attachment packet while delivery is unavailable', t => {
   const files = tempFiles(t, 1);
   const result = spawnSync(process.execPath, [path.join(root, 'scripts/send.js')],
     { input: packet({ attachments: files }), encoding: 'utf8', timeout: 10_000 });

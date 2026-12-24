@@ -8,7 +8,8 @@ report reachability without entering the journal.
 
 The API client restricts endpoints by caller. A persisted token bucket
 under the component state directory shares the quota across host processes.
-The host requires the `flock` utility from util-linux.
+Linux hosts use the `flock` utility from util-linux. macOS hosts use
+`/usr/bin/perl` for file locking. The rate limiter supports those two platforms.
 
 Message dispatch, outbound delivery, media transfer, and health administration
 are implemented in subsequent changes.

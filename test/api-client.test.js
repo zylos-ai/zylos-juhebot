@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createApiClient } from '../src/lib/api-client.js';
+import { reserveToken } from '../src/lib/rate-limit.js';
 
 const config = {
   api_base: 'https://juhebot.invalid',
@@ -35,7 +36,7 @@ test('caller allowlist rejects before transport and send uses documented respons
     });
     return {
       status: 200,
-      // Plan §14.1 and Juhebot /msg API docs, send return fields.
+      // Juhebot /msg API documentation, send response fields.
       json: async () => response,
     };
   });
@@ -77,14 +78,39 @@ test('a send with a timeout, HTTP failure, or unusable reply has an unknown outc
     () => ({ status: 503 }),
     () => ({ status: 200, json: async () => JSON.parse('{') }),
     () => ({ status: 200, json: async () => ({ baseResponse: { ret: 0 }, list: [] }) }),
+    () => ({ status: 200, json: async () => ({}) }),
   ];
   let requests = 0;
   const { client } = await setup(t, async () => replies[requests++]());
   const call = client();
-  for (const message of [/request failed/, /HTTP 503/, /invalid JSON/, /unrecognized response/]) {
+  for (const message of [/request failed/, /HTTP 503/, /invalid JSON/, /unrecognized response/, /unrecognized response/]) {
     await assert.rejects(call(operation), { outcome: 'unknown', message });
   }
   assert.equal(requests, replies.length);
+});
+
+test('a depleted account refills one token after two seconds', async t => {
+  const { stateDirectory } = await setup(t);
+  const now = 10_000;
+  for (let used = 0; used < 30; used += 1) {
+    assert.equal(await reserveToken(stateDirectory, config.account.guid, now), true);
+  }
+  assert.equal(await reserveToken(stateDirectory, config.account.guid, now), false);
+  assert.equal(await reserveToken(stateDirectory, config.account.guid, now + 1000), false);
+  assert.equal(await reserveToken(stateDirectory, config.account.guid, now + 2000), true);
+  assert.equal(await reserveToken(stateDirectory, config.account.guid, now + 2000), false);
+});
+
+test('an HTTP API base is rejected before transport', async t => {
+  const { stateDirectory } = await setup(t);
+  let requests = 0;
+  const call = createApiClient({
+    getConfig: () => ({ ...config, api_base: 'http://juhebot.invalid' }),
+    stateDirectory,
+    transport: async () => { requests += 1; },
+  });
+  await assert.rejects(call(operation), { outcome: 'not_sent', message: /must use HTTPS/ });
+  assert.equal(requests, 0);
 });
 
 test('missing API settings fail locally before the transport is invoked', async () => {

@@ -35,7 +35,7 @@ async function fixture(t, { strict = true, append } = {}) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
 
-  async function post(payload, { headers, route = path } = {}) {
+  async function post(payload, { headers, route = path, chunked = false } = {}) {
     const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const effectiveHeaders = typeof headers === 'function' ? headers(body) : headers;
     return new Promise((resolve, reject) => {
@@ -44,7 +44,10 @@ async function fixture(t, { strict = true, append } = {}) {
         port: server.address().port,
         method: 'POST',
         path: route,
-        headers: { 'content-length': Buffer.byteLength(body), ...effectiveHeaders },
+        headers: {
+          ...(chunked ? { 'transfer-encoding': 'chunked' } : { 'content-length': Buffer.byteLength(body) }),
+          ...effectiveHeaders,
+        },
         timeout: 2000,
       }, response => {
         response.resume();
@@ -97,6 +100,7 @@ test('11001 probes only log reachability and reject an unknown GUID', async t =>
 test('oversize and malformed bodies are rejected and persistence failure returns HTTP 500', async t => {
   const { post } = await fixture(t, { append: async () => { throw new Error('Simulated I/O failure'); } });
   assert.equal(await post('x'.repeat(1024 * 1024 + 1)), 413);
+  assert.equal(await post('x'.repeat(1024 * 1024 + 1), { chunked: true, headers: sign }), 413);
   assert.equal(await post('not-json', { headers: sign }), 400);
   assert.equal(await post(single, { headers: sign }), 500);
 });
