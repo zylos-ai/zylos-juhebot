@@ -321,21 +321,27 @@ test('sender retries the lock and a transient queue read error and throttles sus
   const alertTimes = [];
   let released = false;
   let now = 0;
+  let sleeps = 0;
+  const sleepLimit = 100;
   await f.enqueue(['recovered']);
   const worker = f.worker();
   await runSenderLoop({
     acquire: async () => ++attempts === 1 ? null : { close: async () => { released = true; } },
-    stopping: () => cycles === 10,
+    stopping: () => cycles === 10 || sleeps >= sleepLimit,
     async tick() {
       cycles += 1;
       if (cycles === 2) return worker.tick();
       throw new Error('mock transient or persistent storage failure');
     },
     clock: () => now,
-    sleep: async () => { now += 60_000; },
+    sleep: async () => {
+      sleeps += 1;
+      now += 60_000;
+    },
     warn() {},
     notice: async () => { alertTimes.push(now); },
   });
+  assert.ok(sleeps < sleepLimit, 'Sender loop exceeded its test sleep limit');
   assert.equal(attempts, 2);
   assert.deepEqual(f.calls, ['recovered']);
   assert.deepEqual(alertTimes, [480_000]);
@@ -496,19 +502,25 @@ test('admission counts existing segments and rejects empty or oversized attachme
 
 test('a recovery success clears the sustained-failure clock', async () => {
   let now = 0;
+  let sleeps = 0;
+  const sleepLimit = 100;
   const ticks = [false, true, false];
   const notices = [];
   await runSenderLoop({
     acquire: async () => ({ close: async () => {} }),
-    stopping: () => ticks.length === 0,
+    stopping: () => ticks.length === 0 || sleeps >= sleepLimit,
     clock: () => now,
-    sleep: async () => { now += 360_000; },
+    sleep: async () => {
+      sleeps += 1;
+      now += 360_000;
+    },
     warn() {},
     notice: async message => { notices.push(message); },
     async tick() {
       if (!ticks.shift()) throw new Error('mock transient failure');
     },
   });
+  assert.ok(sleeps < sleepLimit, 'Sender loop exceeded its test sleep limit');
   assert.deepEqual(notices, []);
 });
 
