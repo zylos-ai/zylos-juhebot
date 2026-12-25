@@ -40,9 +40,8 @@ function messageText(item) {
 
 export function createDispatcher({
   journal, log, getConfig, getRetentionDays, deliver, notice, handleEvent = async () => {},
-  requestRetryNotice = async () => {}, clock = Date.now,
+  requestRetryNotice = async () => {}, history = new Map(), clock = Date.now,
 }) {
-  const history = new Map();
   let running;
   let nextCleanup = -Infinity;
 
@@ -114,7 +113,7 @@ export function createDispatcher({
       limit = Number.isSafeInteger(room.historyLimit) && room.historyLimit >= 0 ? room.historyLimit : 10;
       if (!mentionsAccount(item, ownId)) {
         await terminal('dropped', { key, reason: 'history-only' });
-        if (limit) history.set(address.target, [...entries, { user_name: userName, text }].slice(-limit));
+        if (limit) history.set(address.target, [...(history.get(address.target) ?? []), { user_name: userName, text }].slice(-limit));
         return;
       }
     }
@@ -133,7 +132,7 @@ export function createDispatcher({
       outcome = 'unknown';
     }
     await terminal('done', { key, endpoint, outcome });
-    if (group && limit) history.set(address.target, [...entries, { user_name: userName, text }].slice(-limit));
+    if (group && limit) history.set(address.target, [...(history.get(address.target) ?? []), { user_name: userName, text }].slice(-limit));
     if (outcome === 'unknown') await alert(`Juhebot delivery result unknown for ${key} (${endpoint}).`);
     if (outcome === 'not_stored' && !group) {
       try {

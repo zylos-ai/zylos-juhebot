@@ -69,12 +69,20 @@ provider hostname is confirmed.
 
 The component journals authenticated callbacks and dispatches allowed inbound
 messages. Group messages wake an agent only when they mention or quote the
-connected account. Outbound delivery and the media endpoint are pending.
+connected account. Text replies are queued for delivery. The media endpoint is pending.
 
 Set the owner before accepting private messages. Use
 `node src/admin.js recent-senders` to find a WeChat ID and
 `node src/admin.js set-owner <wxid>` to bind it. Use
 `node src/admin.js reset-owner` to clear the binding.
+
+## Sending Replies
+
+Keep WeChat replies brief. The sender converts Markdown to plain text and
+queues segments of up to 500 characters. A successful submission confirms that
+the reply is queued. The worker rechecks sending permission and account status
+before each segment. Delivery failures are reported to the configured owner
+alert destination.
 
 ## Sending Files
 
