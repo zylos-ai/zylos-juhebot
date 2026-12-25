@@ -132,7 +132,7 @@ export function createOutbox(directory, clock = Date.now, lockFile = acquireFile
         const copies = [];
         for (const attachment of attachments) copies.push(await copyAttachment(attachment, staging, copies.length));
         const segments = [
-          ...texts.map(text => ({ text, status: 'queued' })),
+          ...texts.map(text => ({ ...(typeof text === 'string' ? { text } : text), status: 'queued' })),
           ...['image', 'file'].flatMap(kind => copies.flatMap((copy, attachment) =>
             copy.kind === kind ? [{ attachment, status: 'queued' }] : [])),
         ];

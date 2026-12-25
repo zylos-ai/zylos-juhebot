@@ -484,3 +484,24 @@ test('admission counts existing segments and rejects empty or oversized attachme
   }
   assert.equal((await f.outbox.next()).id, first.id);
 });
+
+test('the sender uses per-segment mention lists and falls back to plain text on a failed roster lookup', async t => {
+  const f = await fixture(t);
+  await f.enqueue(['@One', '@Two', '@One'], room);
+  const requests = [];
+  let lookups = 0;
+  const roster = {
+    async get() {
+      if (++lookups === 3) throw new Error('mock timeout');
+      return [{ wxid: 'fake-one', nickname: 'One' }, { wxid: 'fake-two', nickname: 'Two' }];
+    },
+  };
+  const worker = f.worker({ roster, call: async request => { requests.push(request); } });
+  for (let index = 0; index < 3; index += 1) {
+    await worker.tick();
+    f.advance(15_000);
+  }
+  assert.deepEqual(requests.map(request => [request.endpoint, request.data.at_list]), [
+    ['/msg/send_room_at', ['fake-one']], ['/msg/send_room_at', ['fake-two']], ['/msg/send_text', undefined],
+  ]);
+});

@@ -95,3 +95,10 @@ reverse proxy to keep temporary download URLs out of logs.
 The CDN media flows need real-account validation. Inbound images and files
 currently display a download-failed placeholder while the provider response
 format is being verified.
+
+## Group Mentions
+
+Group replies support explicit member names. An unresolved name stays plain
+text. The provider roster response and the mobile display of mentions still
+require real-account validation. Until the roster layout is verified, group
+replies use plain-text delivery.

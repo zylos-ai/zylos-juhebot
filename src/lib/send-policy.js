@@ -29,28 +29,48 @@ export async function readAccountStatus(directory, guid, now) {
   return ['online', 'offline'].includes(status.status) ? status.status : 'unknown';
 }
 
-function plainText(text) {
-  return text.split(/(\x60\x60\x60[^\n]*\n[\s\S]*?\x60\x60\x60)/g).map((block, index) => {
-    if (index % 2) return block.replace(/^\x60\x60\x60[^\n]*\n|\x60\x60\x60$/g, '');
-    return block.replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\*\*|__|\x60/g, '')
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2');
-  }).join('').trim();
-}
-
-function splitText(text) {
-  const chunks = [];
-  let remaining = plainText(text);
-  while (remaining.length > 500) {
-    const window = remaining.slice(0, 500);
-    const preferred = [window.lastIndexOf('\n\n'), window.lastIndexOf('\n'), window.lastIndexOf(' ')]
-      .find(index => index > 150);
-    let end = preferred ?? 500;
-    if (/[\uD800-\uDBFF]/.test(remaining[end - 1])) end -= 1;
-    chunks.push(remaining.slice(0, end).trim());
-    remaining = remaining.slice(end).trimStart();
+export function splitText(markdown) {
+  let text = '';
+  const literalMentions = [];
+  const blocks = markdown.split(/(\x60\x60\x60[^\n]*\n[\s\S]*?\x60\x60\x60|\x60[^\x60\n]+\x60)/g);
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
+    if (index % 2) {
+      const code = block.startsWith('\x60\x60\x60')
+        ? block.replace(/^\x60\x60\x60[^\n]*\n|\x60\x60\x60$/g, '') : block.slice(1, -1);
+      for (const match of code.matchAll(/@/g)) literalMentions.push(text.length + match.index);
+      text += code;
+    } else {
+      text += block.replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\*\*|__|\x60/g, '')
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2');
+    }
   }
-  if (remaining) chunks.push(remaining);
-  return chunks;
+  const segments = [];
+  let start = text.length - text.trimStart().length;
+  while (start < text.length) {
+    let end = Math.min(start + 500, text.length);
+    if (end < text.length) {
+      const window = text.slice(start, end);
+      const preferred = [window.lastIndexOf('\n\n'), window.lastIndexOf('\n'), window.lastIndexOf(' ')]
+        .find(index => index > 150);
+      if (preferred !== undefined) end = start + preferred;
+      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end -= 1;
+      const at = text.lastIndexOf('@', end - 1);
+      if (at > start && /@[^\s]+$/.test(text.slice(at, end)) && /^[\p{L}\p{N}_-]/u.test(text.slice(end))) end = at;
+    }
+    const chunk = text.slice(start, end).trimEnd();
+    if (chunk) {
+      const segment = { text: chunk };
+      if (chunk.includes('@')) {
+        segment.literalMentions = literalMentions.filter(index => index >= start && index < end).map(index => index - start);
+        segment.following = text.slice(start + chunk.length, start + chunk.length + 500);
+        segment.preceding = text[start - 1] ?? '';
+      }
+      segments.push(segment);
+    }
+    start = end + (text.slice(end).length - text.slice(end).trimStart().length);
+  }
+  return segments;
 }
 
 export async function queueReply({ outbox, directory, config, endpoint, text, attachments, now = Date.now() }) {

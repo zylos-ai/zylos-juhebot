@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Resolve explicit group mentions using a per-account room roster and fall back to plain text on lookup failure.
+
 - Stage outgoing media behind expiring download URLs and validate incoming media as a bounded byte stream.
 
 - Queue authorized text replies with durable recovery, pacing, and owner notices
