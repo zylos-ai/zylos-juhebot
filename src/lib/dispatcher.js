@@ -40,7 +40,7 @@ function messageText(item) {
 
 export function createDispatcher({
   journal, log, getConfig, getRetentionDays, deliver, notice, handleEvent = async () => {},
-  requestRetryNotice = async () => {}, downloadMedia, pruneMedia, history = new Map(), clock = Date.now,
+  requestRetryNotice = async () => {}, observeMessage, downloadMedia, pruneMedia, enqueueReplays, history = new Map(), clock = Date.now,
 }) {
   let running;
   let nextCleanup = -Infinity;
@@ -70,6 +70,7 @@ export function createDispatcher({
       await terminal('done', { reason: 'event' });
       return;
     }
+    observeMessage?.(record);
     const config = await getConfig();
     const item = record.item ?? {};
     const account = config.account?.alias;
@@ -81,7 +82,7 @@ export function createDispatcher({
       await terminal('dropped', { reason: 'invalid' });
       return;
     }
-    const key = account + ':' + id;
+    const key = account + ':' + id + (record.replayId ? ':replay:' + record.replayId : '');
     if (log.has(key)) {
       await terminal('dup', { key });
       return;
@@ -101,7 +102,7 @@ export function createDispatcher({
       return;
     }
     const room = group ? allowedGroup(config, address.target, sender) : null;
-    if (group ? !room : !allowsDm(config, sender, record.receivedAt)) {
+    if (group ? !room : !allowsDm(config, sender, record.originalReceivedAt ?? record.receivedAt)) {
       await terminal('dropped', { key, reason: 'denied' });
       return;
     }
@@ -172,6 +173,7 @@ export function createDispatcher({
         console.warn('Juhebot incoming media cleanup failed');
       }
     }
+    await enqueueReplays?.(journal, log);
     for await (const next of journal.readCommitted(log.cursor)) await processRecord(next);
     await log.compact();
   }

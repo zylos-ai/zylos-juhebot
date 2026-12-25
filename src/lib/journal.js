@@ -108,7 +108,7 @@ export async function openJournal(directory, {
   let tail = Promise.resolve();
   let fileToRecover;
 
-  async function appendBatch(items, receivedAt, { notifyType, guid }) {
+  async function appendBatch(items, receivedAt, { notifyType, guid, replayId, originalReceivedAt }) {
     if (fileToRecover) {
       seq = Math.max(seq, await recoverFile(directory, fileToRecover, warn));
       committed.set(fileToRecover, (await stat(path.join(directory, fileToRecover))).size);
@@ -120,6 +120,8 @@ export async function openJournal(directory, {
       receivedAt,
       notifyType,
       guid,
+      replayId,
+      originalReceivedAt,
       item,
     }) + '\n').join('');
 
@@ -145,6 +147,13 @@ export async function openJournal(directory, {
   }
 
   return {
+    async readRecord({ filename, offset }) {
+      if (!JOURNAL_FILE.test(filename) || offset > (committed.get(filename) ?? 0)) return null;
+      for await (const line of readLines(path.join(directory, filename), { limit: offset })) {
+        if (line.offset + line.bytes.length + Number(line.complete) === offset) return parseLine(line);
+      }
+      return null;
+    },
     async *readCommitted(cursor) {
       for (const [filename, limit] of [...committed].sort(([a], [b]) => a.localeCompare(b))) {
         if (cursor && filename < cursor.filename) continue;
