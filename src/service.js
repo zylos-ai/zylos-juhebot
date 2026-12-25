@@ -13,6 +13,7 @@ import { createApiClient } from './lib/api-client.js';
 import { createOutbox, writeJson } from './lib/outbox.js';
 import { queueReply } from './lib/send-policy.js';
 import { createSenderWorker, lockSender, probeAccount, runSenderLoop } from './lib/sender-worker.js';
+import { createRoster } from './lib/roster.js';
 import { openMediaServer } from './lib/media-server.js';
 import { createOpenMediaBackend } from './lib/media/cdn-open.js';
 import { DownloadError, pruneIncomingMedia } from './lib/media/download-guard.js';
@@ -86,9 +87,10 @@ export async function main({ port = 3497 } = {}) {
   const state = path.join(DATA_DIR, 'state');
   const call = createApiClient({ getConfig: readConfig, stateDirectory: state });
   const mediaBackend = createOpenMediaBackend({ call });
+  const roster = createRoster({ call });
   const mediaDirectory = path.join(DATA_DIR, 'media');
   const getPublicUrl = () => readConfig().media?.publicBaseUrl || process.env.AGENT_PUBLIC_BASE_URL;
-  const sender = runSender({ outbox, history, call, state, mediaBackend, getPublicUrl,
+  const sender = runSender({ outbox, history, call, state, mediaBackend, roster, getPublicUrl,
     stopping: () => stopping, setMediaServer: server => { mediaServer = server; },
   }).catch(async () => {
     console.error('Juhebot stopped the sender after a worker error');
@@ -113,7 +115,10 @@ export async function main({ port = 3497 } = {}) {
         outbox, directory: DATA_DIR, config: await readOwnerConfig(), endpoint,
         text: '消息暂时无法处理，请稍后再试。', attachments: [],
       }),
-      handleEvent: async ({ notifyType }) => console.info('Juhebot callback event received', notifyType),
+      handleEvent: async ({ notifyType, guid, item }) => {
+        if (notifyType === 1210) roster.invalidate(guid, item?.data?.chatroomUserName);
+        console.info('Juhebot callback event received', notifyType);
+      },
     });
   } catch {
     await notifyOwner('Juhebot could not recover dispatcher state. Inbound messages remain in the journal.')
@@ -135,7 +140,7 @@ export async function main({ port = 3497 } = {}) {
   await sender;
 }
 
-async function runSender({ outbox, history, stopping, call, state, mediaBackend, getPublicUrl, setMediaServer }) {
+async function runSender({ outbox, history, stopping, call, state, mediaBackend, roster, getPublicUrl, setMediaServer }) {
   let media;
   let heartbeatTimer;
   let heartbeatWrite;
@@ -150,7 +155,7 @@ async function runSender({ outbox, history, stopping, call, state, mediaBackend,
     return heartbeatWrite;
   };
   const worker = createSenderWorker({
-    directory: DATA_DIR, outbox, getConfig: readConfig, call, notice: notifyOwner,
+    directory: DATA_DIR, outbox, getConfig: readConfig, call, notice: notifyOwner, roster,
     upload: ({ file, attachment, job }) => media.withDownload({ job, attachment }, publicUrl =>
       mediaBackend.upload({ account: { guid: job.guid }, kind: attachment.kind, localPath: file,
         size: attachment.size, sha256: attachment.sha256, fileName: attachment.name, publicUrl })),

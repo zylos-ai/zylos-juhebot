@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { acquireFileLock } from './file-lock.js';
 import { MAX_INTERVAL, readJson, writeJson } from './outbox.js';
 import { canSend, jobLifetime, readAccountStatus } from './send-policy.js';
+import { resolveMentions } from './at-mention.js';
 
 const MIN_INTERVAL = 15_000;
 const NOTICE_WINDOW = 600_000;
@@ -22,7 +23,7 @@ export async function probeAccount(call, guid) {
 }
 
 export function createSenderWorker({
-  directory, outbox, getConfig, call, notice, recordOutgoing = () => {},
+  directory, outbox, getConfig, call, notice, roster, recordOutgoing = () => {},
   upload = async () => { throw new Error('Juhebot media upload is unavailable'); },
   sendAttachment = async () => { throw new Error('Juhebot media delivery is unavailable'); },
   clock = Date.now, random = Math.random,
@@ -133,6 +134,17 @@ export function createSenderWorker({
     }
 
     const segment = job.segments[index];
+    let atList = [];
+    if (roster && job.address.group && segment.text?.includes('@')) {
+      try {
+        const members = await roster.get(job.guid, job.address.target);
+        atList = resolveMentions(segment, members, config.account?.wxid);
+      } catch {
+        console.warn('Juhebot roster unavailable; sending group text');
+      }
+      const afterLookup = await eligible(job);
+      if (afterLookup) return finish(job, afterLookup);
+    }
     const time = clock();
     await writeJson(timingFile, {
       time, nextAt: time + MIN_INTERVAL + Math.floor(random() * (MAX_INTERVAL - MIN_INTERVAL + 1)),
@@ -142,8 +154,8 @@ export function createSenderWorker({
     try {
       if (segment.text !== undefined) {
         await call({
-          caller: 'worker', endpoint: '/msg/send_text', expectedGuid: job.guid,
-          data: { to_username: job.address.target, content: segment.text },
+          caller: 'worker', endpoint: atList.length ? '/msg/send_room_at' : '/msg/send_text', expectedGuid: job.guid,
+          data: { to_username: job.address.target, content: segment.text, ...(atList.length && { at_list: atList }) },
         });
       } else {
         await sendAttachment({ job, attachment: job.attachments[segment.attachment],
