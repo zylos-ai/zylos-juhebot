@@ -9,7 +9,7 @@ export function canSend(config, address) {
   if (!config.enabled || !config.account?.guid || config.account.alias !== address.account) return false;
   if (address.group) {
     const group = config.groups?.[address.target];
-    return group?.send === true && group.enabled !== false && group.mode !== 'disabled';
+    return config.groupPolicy !== 'disabled' && group?.send === true && group.enabled !== false && group.mode !== 'disabled';
   }
   return isUserSender(address.target, config.account.wxid) && !address.target.endsWith('@chatroom')
     && (ownerMatches(config, address.target) || config.dmPolicy === 'open'
@@ -84,5 +84,15 @@ export async function queueReply({ outbox, directory, config, endpoint, text, at
   }
   const texts = splitText(text);
   if (!texts.length && !attachments.length) throw new Error('Juhebot reply is empty');
-  return outbox.enqueue({ address, guid, texts, attachments, ttl: jobLifetime(config) });
+  return outbox.enqueue({ address, guid, texts, attachments, ttl: jobLifetime(config),
+    maxInterval: Math.max(30_000, sendInterval(config)[1]) });
+}
+
+export function sendInterval(config) {
+  const { minSeconds, maxSeconds } = config.sendInterval ?? {};
+  if (Number.isSafeInteger(minSeconds) && Number.isSafeInteger(maxSeconds) &&
+      minSeconds >= 5 && maxSeconds >= minSeconds && maxSeconds <= 3600) {
+    return [minSeconds * 1000, maxSeconds * 1000];
+  }
+  return [15_000, 30_000];
 }

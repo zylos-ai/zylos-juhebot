@@ -102,3 +102,16 @@ Group replies support explicit member names. An unresolved name stays plain
 text. The provider roster response and the mobile display of mentions still
 require real-account validation. Until the roster layout is verified, group
 replies use plain-text delivery.
+
+## Account Setup and Health
+
+Register the instance with `node src/admin.js add-account <alias> <guid> <wxid>`.
+Bind the owner, then use `set-callback` and `test-callback`. The callback test
+checks reachability. Send a controlled WeChat message to verify end-to-end
+delivery. The health check reports offline accounts and extended callback
+silence through the owner alert channel.
+
+Use `node src/admin.js help` to list commands. `queue list` shows persisted
+delivery states, and `queue cancel <job>` requests cancellation of unsent
+segments. `replay <key>` explicitly queues a retained inbound message whose
+prior delivery outcome is unknown.

@@ -317,3 +317,25 @@ test('only a deliverable media message reaches the downloader and a failed downl
   assert.match(fixture.inputs[0].content, /\[Image \(download failed\)\]/);
   assert.match(fixture.inputs[1].content, /\[File \(download failed\)\]/);
 });
+
+test('explicit replay reuses the retained inbound record and leaves already stored messages alone', async t => {
+  const { requestReplay, enqueueReplays } = await import('../src/lib/replay.js');
+  let outcome = 'unknown';
+  const received = [];
+  const fixture = await setup(t, {
+    deliver: async input => { received.push(input); return outcome; },
+    enqueueReplays: (journal, log) => enqueueReplays(path.join(fixture.directory, 'state'), journal, log),
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  const state = path.join(fixture.directory, 'state');
+  await requestReplay(state, 'test:1');
+  outcome = 'stored';
+  await dispatcher.run();
+  await dispatcher.run();
+  assert.equal(received.length, 2);
+  assert.equal(received[0].endpoint, received[1].endpoint);
+  assert.match(received[1].content, /hello/);
+  await assert.rejects(requestReplay(state, 'test:unrecognized'), /retained unknown outcome/);
+});

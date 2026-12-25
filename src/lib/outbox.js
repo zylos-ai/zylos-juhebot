@@ -125,7 +125,7 @@ export function createOutbox(directory, clock = Date.now, lockFile = acquireFile
   }
 
   return {
-    async enqueue({ address, guid, texts, attachments, ttl }) {
+    async enqueue({ address, guid, texts, attachments, ttl, maxInterval = MAX_INTERVAL }) {
       await mkdir(root, { recursive: true, mode: 0o700 });
       const staging = await mkdtemp(path.join(root, '.staging-'));
       try {
@@ -141,7 +141,7 @@ export function createOutbox(directory, clock = Date.now, lockFile = acquireFile
           if (active.length >= MAX_JOBS) throw new Error('Juhebot send queue is full');
           const remaining = active.reduce((count, job) =>
             count + job.segments.filter(segment => ['queued', 'sending'].includes(segment.status)).length, 0);
-          const wait = (remaining + segments.length) * MAX_INTERVAL;
+          const wait = (remaining + segments.length) * maxInterval;
           if (wait > ttl) {
             throw new Error('Estimated queue wait of ' + (wait / 60_000) + ' minutes exceeds the ' +
               (ttl / 60_000) + '-minute job lifetime. Try again later or shorten the reply.');
@@ -176,6 +176,28 @@ export function createOutbox(directory, clock = Date.now, lockFile = acquireFile
         // Recover a terminal result committed before the archive move.
         await archive(job);
       }
+    },
+    async list() {
+      const jobs = [];
+      for (const directory of [root, completed]) {
+        for (const id of (await entries(directory)).filter(name => JOB_ID.test(name)).sort()) {
+          const job = await readJson(path.join(directory, id, 'job.json'));
+          if (job) jobs.push({ id, target: job.address.target, createdAt: job.createdAt, reason: job.reason,
+            segments: job.segments.map(segment => segment.status) });
+        }
+      }
+      return jobs;
+    },
+    async cancel(id) {
+      if (!JOB_ID.test(id)) throw new Error('Invalid Juhebot job ID');
+      const job = await readJson(jobFile(id));
+      if (!job || job.finishedAt !== undefined || job.segments.every(segment => segment.status !== 'queued')) {
+        throw new Error('Juhebot job has no queued segments');
+      }
+      await writeJson(path.join(root, id, 'cancel.json'), { requestedAt: clock() });
+    },
+    async isCancelled(job) {
+      return Boolean(await readJson(path.join(root, job.id, 'cancel.json')));
     },
     save: job => writeJson(jobFile(job.id), job),
     attachmentPath: (job, attachment) => path.join(root, job.id, attachment.file),

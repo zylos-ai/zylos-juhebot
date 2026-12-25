@@ -113,3 +113,8 @@ export function createApiClient({ getConfig, stateDirectory, transport = fetch, 
     return result;
   };
 }
+
+export function apiAllowlist(config) {
+  return Object.fromEntries(Object.entries(allowedPaths).map(([caller, paths]) =>
+    [caller, [...new Set([...paths, ...(config.allowedApis?.[caller] ?? [])])]]));
+}

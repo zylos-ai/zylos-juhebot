@@ -12,7 +12,9 @@ import { createReceiver } from './lib/receiver.js';
 import { createApiClient } from './lib/api-client.js';
 import { createOutbox, writeJson } from './lib/outbox.js';
 import { queueReply } from './lib/send-policy.js';
-import { createSenderWorker, lockSender, probeAccount, runSenderLoop } from './lib/sender-worker.js';
+import { createSenderWorker, lockSender, runSenderLoop } from './lib/sender-worker.js';
+import { enqueueReplays } from './lib/replay.js';
+import { createHealth } from './lib/health.js';
 import { createRoster } from './lib/roster.js';
 import { openMediaServer } from './lib/media-server.js';
 import { createOpenMediaBackend } from './lib/media/cdn-open.js';
@@ -90,7 +92,8 @@ export async function main({ port = 3497 } = {}) {
   const roster = createRoster({ call });
   const mediaDirectory = path.join(DATA_DIR, 'media');
   const getPublicUrl = () => readConfig().media?.publicBaseUrl || process.env.AGENT_PUBLIC_BASE_URL;
-  const sender = runSender({ outbox, history, call, state, mediaBackend, roster, getPublicUrl,
+  const health = createHealth({ directory: state, getConfig: readConfig, call, notice: notifyOwner, getPublicUrl });
+  const sender = runSender({ outbox, history, call, state, mediaBackend, roster, health, getPublicUrl,
     stopping: () => stopping, setMediaServer: server => { mediaServer = server; },
   }).catch(async () => {
     console.error('Juhebot stopped the sender after a worker error');
@@ -117,8 +120,12 @@ export async function main({ port = 3497 } = {}) {
         outbox, directory: DATA_DIR, config: await readOwnerConfig(), endpoint,
         text: '消息暂时无法处理，请稍后再试。', attachments: [],
       }),
-      handleEvent: async ({ notifyType, guid, item }) => {
+      observeMessage: health.observeMessage,
+      enqueueReplays: (journal, log) => enqueueReplays(state, journal, log),
+      handleEvent: async record => {
+        const { notifyType, guid, item } = record;
         if (notifyType === 1210) roster.invalidate(guid, item?.data?.chatroomUserName);
+        await health.event(record);
         console.info('Juhebot callback event received', notifyType);
       },
     });
@@ -126,29 +133,43 @@ export async function main({ port = 3497 } = {}) {
     await notifyOwner('Juhebot could not recover dispatcher state. Inbound messages remain in the journal.')
       .catch(() => console.warn('Juhebot owner notice failed'));
   }
-  while (dispatcher && !stopping) {
-    try {
-      await dispatcher.run();
-    } catch (error) {
-      console.error('Juhebot dispatcher could not process the journal');
-      if (error.code === 'DISPATCH_LOG_WRITE') {
-        await notifyOwner('Juhebot stopped dispatching after a state write failure. Check the dispatcher before restarting.')
-          .catch(() => console.warn('Juhebot owner notice failed'));
-        break;
-      }
-    }
-    if (!stopping) await delay(1000);
-  }
+  if (dispatcher) await runDispatcherLoop({ dispatcher, stopping: () => stopping, notice: notifyOwner });
   await sender;
 }
 
-async function runSender({ outbox, history, stopping, call, state, mediaBackend, roster, getPublicUrl, setMediaServer }) {
+export async function runDispatcherLoop({
+  dispatcher, stopping, notice, clock = Date.now, sleep = delay,
+  warn = () => console.error('Juhebot dispatcher could not process the journal'),
+}) {
+  let failedSince;
+  let nextNotice = 0;
+  const alert = message => notice(message).catch(() => console.warn('Juhebot owner notice failed'));
+  while (!stopping()) {
+    try {
+      await dispatcher.run();
+      failedSince = undefined;
+    } catch (error) {
+      if (failedSince === undefined) warn();
+      if (error.code === 'DISPATCH_LOG_WRITE') {
+        await alert('Juhebot stopped dispatching after a state write failure. Check the dispatcher before restarting.');
+        break;
+      }
+      const now = clock();
+      failedSince ??= now;
+      if (now - failedSince >= 300_000 && now >= nextNotice) {
+        nextNotice = now + 600_000;
+        await alert('Juhebot has been unable to dispatch inbound messages for at least five minutes.');
+      }
+    }
+    if (!stopping()) await sleep(1000);
+  }
+}
+
+async function runSender({ outbox, history, stopping, call, state, mediaBackend, roster, health, getPublicUrl, setMediaServer }) {
   let media;
   let heartbeatTimer;
   let heartbeatWrite;
   let heartbeatError;
-  let nextProbe = 0;
-  let lastGuid;
   const heartbeat = () => {
     heartbeatWrite ??= writeJson(path.join(state, 'heartbeat.json'), { time: Date.now() })
       .then(() => { heartbeatError = undefined; })
@@ -195,15 +216,7 @@ async function runSender({ outbox, history, stopping, call, state, mediaBackend,
         heartbeatTimer = setInterval(heartbeat, 10_000);
       }
       if (heartbeatError) throw heartbeatError;
-      const now = Date.now();
-      const config = readConfig();
-      const guid = config.enabled ? config.account?.guid : undefined;
-      if (guid && (guid !== lastGuid || now >= nextProbe)) {
-        const status = await probeAccount(call, guid);
-        await writeJson(path.join(state, 'status.json'), { guid, status, checkedAt: Date.now() });
-        lastGuid = guid;
-        nextProbe = now + 300_000;
-      }
+      await health.tick();
       if (!stopping()) await worker.tick();
     },
   });

@@ -25,6 +25,12 @@ const INITIAL_CONFIG = {
   enabled: true
 };
 
+if (process.env.ZYLOS_DIR === '/zylos' || process.env.ZYLOS_DATA_DIR === '/zylos/data' ||
+    process.env.ZYLOS_SKILL_DIR === '/zylos/component') {
+  console.error('Juhebot requires a host installation because its send protection uses host system-message markers.');
+  process.exit(1);
+}
+
 console.log('[post-install] Running juhebot-specific setup...\n');
 
 // 1. Create subdirectories
@@ -51,5 +57,7 @@ if (!fs.existsSync(configPath)) {
 
 // Note: PM2 service is started by Claude after this hook completes.
 
+console.log('Use a dedicated WeChat account. Provider automation can lead to account restrictions.');
+console.log('Keep owner alerts on Dashboard or another messaging channel.');
 console.log('Disable reverse-proxy access logging for /juhebot/webhook/* and /juhebot/media/* before enabling these routes.');
 console.log('\n[post-install] Complete!');
