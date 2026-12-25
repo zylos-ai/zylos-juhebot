@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, unlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { acquireFileLock } from './file-lock.js';
 
 const MAX_JOBS = 20;
 export const MAX_INTERVAL = 30_000;
 const DAY = 86_400_000;
+const STAGING_LIFETIME = 3_600_000;
 const JOB_ID = /^\d{16}-[a-f0-9-]{36}$/;
 
 export async function readJson(file) {
@@ -82,27 +83,41 @@ async function copyAttachment(attachment, directory, index) {
   }
 }
 
-export function createOutbox(directory, clock = Date.now) {
+export function createOutbox(directory, clock = Date.now, lockFile = acquireFileLock) {
   const root = path.join(directory, 'outbox');
   const state = path.join(directory, 'state');
+  const completed = path.join(root, 'done');
   const jobFile = id => path.join(root, id, 'job.json');
 
+  async function entries(directory) {
+    return readdir(directory).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    });
+  }
+
   async function locked(action) {
-    const lock = await acquireFileLock(path.join(state, 'outbox.lock'), { wait: true });
+    const lock = await lockFile(path.join(state, 'outbox.lock'), { wait: true });
     try {
-      const names = await readdir(root).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return [];
-      });
-      return await action(names.filter(name => JOB_ID.test(name)).sort());
+      return await action(await entries(root));
     } finally {
       await lock.close();
     }
   }
 
+  async function archive(job) {
+    for (const attachment of job.attachments) {
+      await rm(path.join(root, job.id, attachment.file), { force: true });
+    }
+    await mkdir(completed, { recursive: true, mode: 0o700 });
+    await rename(path.join(root, job.id), path.join(completed, job.id));
+    await syncDirectory(completed);
+    await syncDirectory(root);
+  }
+
   async function pending(names) {
     const jobs = [];
-    for (const id of names) {
+    for (const id of names.filter(name => JOB_ID.test(name))) {
       const job = await readJson(jobFile(id));
       if (job && job.finishedAt === undefined) jobs.push(job);
     }
@@ -152,27 +167,34 @@ export function createOutbox(directory, clock = Date.now) {
         await rm(staging, { recursive: true, force: true });
       }
     },
-    next: async () => (await locked(pending))[0],
-    save: job => writeJson(jobFile(job.id), job),
-    attachmentPath: (job, attachment) => path.join(root, job.id, attachment.file),
-    async cleanup(job) {
-      for (const attachment of job.attachments) {
-        await rm(path.join(root, job.id, attachment.file), { force: true });
+    async next() {
+      const names = (await entries(root)).filter(name => JOB_ID.test(name)).sort();
+      for (const id of names) {
+        const job = await readJson(jobFile(id));
+        if (!job) continue;
+        if (job.finishedAt === undefined) return job;
+        // Recover a terminal result committed before the archive move.
+        await archive(job);
       }
     },
+    save: job => writeJson(jobFile(job.id), job),
+    attachmentPath: (job, attachment) => path.join(root, job.id, attachment.file),
+    archive,
     async prune(days) {
-      await locked(async names => {
-        for (const id of names) {
-          const job = await readJson(jobFile(id));
-          if (job?.finishedAt !== undefined) {
-            if (clock() - job.finishedAt >= days * DAY) {
-              await rm(path.join(root, id), { recursive: true, force: true });
-            } else {
-              await this.cleanup(job);
-            }
-          }
+      const cutoff = clock() - days * DAY;
+      for (const id of (await entries(completed)).filter(name => JOB_ID.test(name))) {
+        const job = await readJson(path.join(completed, id, 'job.json'));
+        if (job?.finishedAt <= cutoff) await rm(path.join(completed, id), { recursive: true, force: true });
+      }
+      for (const name of (await entries(root)).filter(name => name.startsWith('.staging-'))) {
+        const entry = path.join(root, name);
+        const info = await stat(entry).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (info?.isDirectory() && clock() - info.mtimeMs >= STAGING_LIFETIME) {
+          await rm(entry, { recursive: true, force: true });
         }
-      });
+      }
     },
   };
 }

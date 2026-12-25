@@ -12,7 +12,7 @@ import { createReceiver } from './lib/receiver.js';
 import { createApiClient } from './lib/api-client.js';
 import { createOutbox, writeJson } from './lib/outbox.js';
 import { queueReply } from './lib/send-policy.js';
-import { createSenderWorker, lockSender, probeAccount } from './lib/sender-worker.js';
+import { createSenderWorker, lockSender, probeAccount, runSenderLoop } from './lib/sender-worker.js';
 import { openMediaServer } from './lib/media-server.js';
 import { createOpenMediaBackend } from './lib/media/cdn-open.js';
 import { pruneIncomingMedia, saveIncomingMedia } from './lib/media/download-guard.js';
@@ -138,47 +138,59 @@ export async function main({ port = 3497 } = {}) {
 }
 
 async function runSender({ outbox, history, stopping, call, state, mediaBackend, getPublicUrl, setMediaServer }) {
-  const lock = await lockSender(DATA_DIR);
-  if (!lock) {
-    console.warn('Juhebot sender is already running');
-    return;
-  }
+  let media;
   let heartbeatTimer;
   let heartbeatWrite;
   let heartbeatError;
+  let nextProbe = 0;
+  let lastGuid;
   const heartbeat = () => {
     heartbeatWrite ??= writeJson(path.join(state, 'heartbeat.json'), { time: Date.now() })
+      .then(() => { heartbeatError = undefined; })
       .catch(error => { heartbeatError = error; })
       .finally(() => { heartbeatWrite = undefined; });
     return heartbeatWrite;
   };
-  try {
-    const media = await openMediaServer({ directory: DATA_DIR, getPublicUrl });
-    setMediaServer(media);
-    const worker = createSenderWorker({
-      directory: DATA_DIR, outbox, getConfig: readConfig, call, notice: notifyOwner,
-      upload: ({ file, attachment, job }) => media.withDownload({ job, attachment }, publicUrl =>
-        mediaBackend.upload({ account: { guid: job.guid }, kind: attachment.kind, localPath: file,
-          size: attachment.size, sha256: attachment.sha256, fileName: attachment.name, publicUrl })),
-      sendAttachment: ({ job, attachment, upload }) => call({
-        caller: 'worker', expectedGuid: job.guid,
-        endpoint: attachment.kind === 'image' ? '/msg/send_image' : '/msg/send_file',
-        data: { ...upload.sendFields, to_username: job.address.target },
-      }),
-      recordOutgoing(target, text) {
-        const limit = readConfig().groups?.[target]?.historyLimit ?? 10;
-        if (Number.isSafeInteger(limit) && limit > 0) {
-          history.set(target, [...(history.get(target) ?? []), { user_name: '[Connected Account]', text }].slice(-limit));
-        }
-      },
-    });
-    await heartbeat();
-    heartbeatTimer = setInterval(heartbeat, 10_000);
-    let nextProbe = 0;
-    let lastGuid;
-    while (!stopping()) {
-      const now = Date.now();
+  const worker = createSenderWorker({
+    directory: DATA_DIR, outbox, getConfig: readConfig, call, notice: notifyOwner,
+    upload: ({ file, attachment, job }) => media.withDownload({ job, attachment }, publicUrl =>
+      mediaBackend.upload({ account: { guid: job.guid }, kind: attachment.kind, localPath: file,
+        size: attachment.size, sha256: attachment.sha256, fileName: attachment.name, publicUrl })),
+    sendAttachment: ({ job, attachment, upload }) => call({
+      caller: 'worker', expectedGuid: job.guid,
+      endpoint: attachment.kind === 'image' ? '/msg/send_image' : '/msg/send_file',
+      data: { ...upload.sendFields, to_username: job.address.target },
+    }),
+    recordOutgoing(target, text) {
+      const limit = readConfig().groups?.[target]?.historyLimit ?? 10;
+      if (Number.isSafeInteger(limit) && limit > 0) {
+        history.set(target, [...(history.get(target) ?? []), { user_name: '[Connected Account]', text }].slice(-limit));
+      }
+    },
+  });
+  await runSenderLoop({
+    stopping, notice: notifyOwner,
+    async acquire() {
+      const lock = await lockSender(DATA_DIR);
+      if (!lock) return null;
+      return {
+        async close() {
+          clearInterval(heartbeatTimer);
+          await heartbeatWrite;
+          setMediaServer(undefined);
+          await lock.close();
+        },
+      };
+    },
+    async tick() {
+      if (!media) {
+        media = await openMediaServer({ directory: DATA_DIR, getPublicUrl });
+        setMediaServer(media);
+        await heartbeat();
+        heartbeatTimer = setInterval(heartbeat, 10_000);
+      }
       if (heartbeatError) throw heartbeatError;
+      const now = Date.now();
       const config = readConfig();
       const guid = config.enabled ? config.account?.guid : undefined;
       if (guid && (guid !== lastGuid || now >= nextProbe)) {
@@ -188,12 +200,6 @@ async function runSender({ outbox, history, stopping, call, state, mediaBackend,
         nextProbe = now + 300_000;
       }
       if (!stopping()) await worker.tick();
-      if (!stopping()) await delay(1000);
-    }
-  } finally {
-    clearInterval(heartbeatTimer);
-    await heartbeatWrite;
-    setMediaServer(undefined);
-    await lock.close();
-  }
+    },
+  });
 }
