@@ -110,12 +110,12 @@ export function createSenderWorker({
       job.phase = 'uploading';
       await outbox.save(job);
       const uploads = [];
-      try {
-        for (const attachment of job.attachments) {
+      for (const attachment of job.attachments) {
+        try {
           uploads.push(await upload({ file: outbox.attachmentPath(job, attachment), attachment, job }));
+        } catch {
+          return finish(job, 'attachment upload failed for ' + JSON.stringify(attachment.name));
         }
-      } catch {
-        return finish(job, 'attachment upload failed');
       }
       job.uploads = uploads;
       job.phase = 'ready';

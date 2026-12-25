@@ -1,14 +1,16 @@
 import { reserveToken } from './rate-limit.js';
 
 const sendPaths = ['/msg/send_text', '/msg/send_room_at', '/msg/send_image', '/msg/send_file'];
+const uploadMedia = '/cloud/cdn_upload';
+const downloadMedia = '/cloud/cdn_download';
 const getStatus = '/client/get_client_status';
 const getMembers = '/room/get_chatroom_member_detail';
 const setCallback = '/client/set_notify_url';
 const testCallback = '/open/TestCallback';
 
 const allowedPaths = {
-  worker: new Set([...sendPaths, '/cloud/cdn_upload', getMembers, getStatus]),
-  dispatcher: new Set(['/cloud/cdn_download']),
+  worker: new Set([...sendPaths, uploadMedia, getMembers, getStatus]),
+  dispatcher: new Set([downloadMedia]),
   health: new Set([getStatus, setCallback]),
   admin: new Set([getMembers, getStatus, setCallback, testCallback, '/contact/get_contact']),
 };
@@ -29,6 +31,8 @@ function responseOutcome(endpoint, body) {
   // The status passthrough documents a string response with codes 0, 1, and 2.
   if (endpoint === getStatus && ['0', '1', '2'].includes(body)) return 'sent';
   const ret = body?.baseResponse?.ret;
+  if (endpoint === uploadMedia && ret === undefined && typeof body?.file_id === 'string') return 'sent';
+  if (endpoint === downloadMedia && Number.isInteger(body?.errcode)) return body.errcode === 0 ? 'sent' : 'rejected';
   if (Number.isInteger(ret) && ret !== 0) return 'rejected';
   if (ret !== 0) return 'unknown';
   if (sendPaths.includes(endpoint)) {
@@ -89,7 +93,7 @@ export function createApiClient({ getConfig, stateDirectory, transport = fetch, 
         headers: { 'content-type': 'application/json' },
         body: requestBody,
         redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(endpoint === uploadMedia ? 125_000 : 10_000),
       });
     } catch {
       throw apiError('unknown', 'Juhebot API request failed');

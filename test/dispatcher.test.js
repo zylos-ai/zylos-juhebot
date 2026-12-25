@@ -299,3 +299,21 @@ test('a cleanup error logs a warning and leaves normal dispatch available', asyn
   assert.deepEqual(warn.mock.calls[0].arguments, ['Juhebot journal cleanup failed', 'EACCES']);
   assert.equal(fixture.inputs.length, 1);
 });
+
+test('only a deliverable media message reaches the downloader and a failed download still wakes the agent', async t => {
+  const downloads = [];
+  const fixture = await setup(t, { downloadMedia: async input => {
+    downloads.push(input.kind);
+    throw new Error('unrecognized mock response');
+  } });
+  const { journal, dispatcher } = await fixture.start();
+  await fixture.append(journal, { ...ownerMessage, msg_type: 3 });
+  await fixture.append(journal, { ...ownerMessage, msg_id: '2', msg_type: 3, from_username: 'wxid_denied' });
+  await fixture.append(journal, { ...ownerMessage, msg_id: '3', msg_type: 49,
+    content: '<appmsg><type>6</type></appmsg>' });
+  await dispatcher.run();
+  assert.deepEqual(downloads, ['image', 'file']);
+  assert.equal(fixture.inputs.length, 2);
+  assert.match(fixture.inputs[0].content, /\[Image \(download failed\)\]/);
+  assert.match(fixture.inputs[1].content, /\[File \(download failed\)\]/);
+});
