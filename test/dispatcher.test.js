@@ -317,3 +317,17 @@ test('only a deliverable media message reaches the downloader and a failed downl
   assert.match(fixture.inputs[0].content, /\[Image \(download failed\)\]/);
   assert.match(fixture.inputs[1].content, /\[File \(download failed\)\]/);
 });
+
+test('successful inbound media appends the escaped file path and the dispatcher runs media cleanup', async t => {
+  const cleanup = [];
+  const fixture = await setup(t, {
+    pruneMedia: async instant => { cleanup.push(instant); },
+    downloadMedia: async () => '/mock/path&file.png',
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await fixture.append(journal, { ...ownerMessage, msg_type: 3 });
+  await dispatcher.run();
+  await dispatcher.run();
+  assert.deepEqual(cleanup, [time]);
+  assert.match(fixture.inputs[0].content, / ---- file: \/mock\/path&amp;file\.png$/);
+});

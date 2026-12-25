@@ -35,6 +35,7 @@ export function createOpenMediaBackend({ call, openDownload }) {
       if (![file_id, aes_key, file_md5].every(requiredString)) throw new UploadError('INVALID_RESPONSE');
       const sendFields = { file_id, aes_key, file_md5, file_size };
       if (kind === 'image') {
+        // Hanson/wechat-agent manual/recipes.md §1.3 describes the personal WeChat thumbnail mapping.
         if (!(response.image_width > 0) || !(response.image_height > 0)) {
           throw new UploadError('INVALID_RESPONSE');
         }
@@ -56,9 +57,8 @@ export function createOpenMediaBackend({ call, openDownload }) {
           caller: 'dispatcher', endpoint: '/cloud/cdn_download', expectedGuid: account.guid,
           data: { file_id, aes_key, file_name, file_size, file_type: fileType(kind) },
         };
-        if (openDownload) return await openDownload(request);
-        await call(request);
-        throw new DownloadError('UPSTREAM');
+        if (!openDownload) throw new DownloadError('UPSTREAM');
+        return await openDownload(request);
       } catch (error) {
         if (error instanceof DownloadError) throw error;
         throw new DownloadError('UPSTREAM', true);

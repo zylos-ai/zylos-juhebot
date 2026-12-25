@@ -71,7 +71,7 @@ export function createSenderWorker({
     const target = job.address.target;
     const confirmed = job.segments.filter(segment => segment.status === 'sent').length;
     const cancelled = job.segments.filter(segment => segment.status === 'cancelled').length;
-    if (cancelled === job.segments.length && reason !== 'attachment upload failed') {
+    if (cancelled === job.segments.length && !detail) {
       if (!cancellations.has(reason)) cancellations.set(reason, { items: [], nextNotice: 0, due: 0 });
       const batch = cancellations.get(reason);
       if (!batch.items.length) batch.due = clock() + NOTICE_BATCH_DELAY;
