@@ -52,7 +52,7 @@ export function createSenderWorker({
     }
   }
 
-  async function finish(job, reason, index, status = 'cancelled') {
+  async function finish(job, reason, index, status = 'cancelled', detail = '') {
     if (index !== undefined) job.segments[index].status = status;
     for (const segment of job.segments) {
       if (segment.status === 'queued') segment.status = 'cancelled';
@@ -60,6 +60,7 @@ export function createSenderWorker({
     job.phase = 'finished';
     job.finishedAt = clock();
     job.reason = reason;
+    if (detail) job.detail = detail;
     await outbox.save(job);
     try {
       await outbox.archive(job);
@@ -79,7 +80,7 @@ export function createSenderWorker({
     }
     const unknown = status === 'unknown' ? ' Segment ' + (index + 1) + ' may have been delivered.' : '';
     await alert('Juhebot reply to ' + target + ': confirmed ' + confirmed + '/' + job.segments.length +
-      ' segments, ' + cancelled + ' cancelled (' + reason + ').' + unknown);
+      ' segments, ' + cancelled + ' cancelled (' + reason + ').' + detail + unknown);
   }
 
   async function eligible(job) {
@@ -121,7 +122,7 @@ export function createSenderWorker({
         try {
           uploads.push(await upload({ file: outbox.attachmentPath(job, attachment), attachment, job }));
         } catch {
-          return finish(job, 'attachment upload failed for ' + JSON.stringify(attachment.name));
+          return finish(job, 'attachment upload failed', undefined, 'cancelled', ' File: ' + JSON.stringify(attachment.name));
         }
       }
       job.uploads = uploads;
