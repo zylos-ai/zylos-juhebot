@@ -40,7 +40,7 @@ function messageText(item) {
 
 export function createDispatcher({
   journal, log, getConfig, getRetentionDays, deliver, notice, handleEvent = async () => {},
-  requestRetryNotice = async () => {}, history = new Map(), clock = Date.now,
+  requestRetryNotice = async () => {}, downloadMedia, pruneMedia, history = new Map(), clock = Date.now,
 }) {
   let running;
   let nextCleanup = -Infinity;
@@ -117,12 +117,24 @@ export function createDispatcher({
         return;
       }
     }
+    let deliveredText = text;
+    let mediaPath;
+    const isFile = item.msg_type === 49 && text === '[File]';
+    if (downloadMedia && (isFile || item.msg_type === 3)) {
+      const kind = item.msg_type === 3 ? 'image' : 'file';
+      try {
+        mediaPath = await downloadMedia({ account: config.account, kind, item, messageId: id });
+      } catch {
+        deliveredText = kind === 'image' ? '[Image (download failed)]' : '[File (download failed)]';
+      }
+    }
     const formatted = formatMessage({
       chatType: group ? 'group' : 'private',
       groupName: group ? displayName(room.name ?? address.target) : undefined,
-      userName, text, contextMessages: group && limit ? entries.slice(-limit) : [],
+      userName, text: deliveredText, contextMessages: group && limit ? entries.slice(-limit) : [],
     });
-    const content = group ? `${GROUP_HINT}\n<group-message-data>\n${formatted}\n</group-message-data>` : formatted;
+    const data = group ? `${GROUP_HINT}\n<group-message-data>\n${formatted}\n</group-message-data>` : formatted;
+    const content = mediaPath ? data + ' ---- file: ' + escapeXml(mediaPath) : data;
     const pending = { status: 'pending', key, endpoint, position, time: clock() };
     await log.append(pending);
     let outcome;
@@ -153,6 +165,11 @@ export function createDispatcher({
         if (Number.isSafeInteger(days) && days > 0) await journal.prune(now, days, log.cursor);
       } catch (error) {
         console.warn('Juhebot journal cleanup failed', error.code ?? '');
+      }
+      try {
+        await pruneMedia?.(now);
+      } catch {
+        console.warn('Juhebot incoming media cleanup failed');
       }
     }
     for await (const next of journal.readCommitted(log.cursor)) await processRecord(next);

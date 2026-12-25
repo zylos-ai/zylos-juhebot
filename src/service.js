@@ -14,16 +14,27 @@ import { createApiClient } from './lib/api-client.js';
 import { createOutbox, writeJson } from './lib/outbox.js';
 import { queueReply } from './lib/send-policy.js';
 import { createSenderWorker, lockSender, probeAccount, runSenderLoop } from './lib/sender-worker.js';
+import { openMediaServer } from './lib/media-server.js';
+import { createOpenMediaBackend } from './lib/media/cdn-open.js';
+import { DownloadError, pruneIncomingMedia } from './lib/media/download-guard.js';
 
 export async function main({ port = 3497 } = {}) {
   if (!readConfig().enabled) return;
 
   let receive;
+  let mediaServer;
   const server = createServer((request, response) => {
     response.setHeader('X-Robots-Tag', 'noindex, nofollow');
     if (request.url.startsWith('/juhebot/media/')) {
-      request.resume();
-      response.writeHead(501).end('Juhebot media delivery is unavailable');
+      if (mediaServer) {
+        mediaServer.handle(request, response).catch(() => {
+          if (!response.headersSent) response.writeHead(404);
+          response.end();
+        });
+      } else {
+        request.resume();
+        response.writeHead(404).end();
+      }
       return;
     }
     if (!receive) {
@@ -73,7 +84,14 @@ export async function main({ port = 3497 } = {}) {
 
   const outbox = createOutbox(DATA_DIR);
   const history = new Map();
-  const sender = runSender(outbox, history, () => stopping).catch(async () => {
+  const state = path.join(DATA_DIR, 'state');
+  const call = createApiClient({ getConfig: readConfig, stateDirectory: state });
+  const mediaBackend = createOpenMediaBackend({ call });
+  const mediaDirectory = path.join(DATA_DIR, 'media');
+  const getPublicUrl = () => readConfig().media?.publicBaseUrl || process.env.AGENT_PUBLIC_BASE_URL;
+  const sender = runSender({ outbox, history, call, state, mediaBackend, getPublicUrl,
+    stopping: () => stopping, setMediaServer: server => { mediaServer = server; },
+  }).catch(async () => {
     console.error('Juhebot stopped the sender after a worker error');
     await notifyOwner('Juhebot stopped the sender after a worker error. Check the outbox before restarting.')
       .catch(() => console.warn('Juhebot owner notice failed'));
@@ -87,6 +105,11 @@ export async function main({ port = 3497 } = {}) {
       journal, log, getConfig: readOwnerConfig, getRetentionDays: () => readConfig().journalRetentionDays,
       deliver: sendToC4, notice: notifyOwner,
       history,
+      downloadMedia: async () => { throw new DownloadError('UPSTREAM'); },
+      pruneMedia: now => {
+        const days = readConfig().mediaRetentionDays;
+        return pruneIncomingMedia(mediaDirectory, now, Number.isSafeInteger(days) && days > 0 ? days : 7);
+      },
       requestRetryNotice: async endpoint => queueReply({
         outbox, directory: DATA_DIR, config: await readOwnerConfig(), endpoint,
         text: '消息暂时无法处理，请稍后再试。', attachments: [],
@@ -113,11 +136,30 @@ export async function main({ port = 3497 } = {}) {
   await sender;
 }
 
-async function runSender(outbox, history, stopping) {
-  const state = path.join(DATA_DIR, 'state');
-  const call = createApiClient({ getConfig: readConfig, stateDirectory: state });
+async function runSender({ outbox, history, stopping, call, state, mediaBackend, getPublicUrl, setMediaServer }) {
+  let media;
+  let heartbeatTimer;
+  let heartbeatWrite;
+  let heartbeatError;
+  let nextProbe = 0;
+  let lastGuid;
+  const heartbeat = () => {
+    heartbeatWrite ??= writeJson(path.join(state, 'heartbeat.json'), { time: Date.now() })
+      .then(() => { heartbeatError = undefined; })
+      .catch(error => { heartbeatError = error; })
+      .finally(() => { heartbeatWrite = undefined; });
+    return heartbeatWrite;
+  };
   const worker = createSenderWorker({
     directory: DATA_DIR, outbox, getConfig: readConfig, call, notice: notifyOwner,
+    upload: ({ file, attachment, job }) => media.withDownload({ job, attachment }, publicUrl =>
+      mediaBackend.upload({ account: { guid: job.guid }, kind: attachment.kind, localPath: file,
+        size: attachment.size, sha256: attachment.sha256, fileName: attachment.name, publicUrl })),
+    sendAttachment: ({ job, attachment, upload }) => call({
+      caller: 'worker', expectedGuid: job.guid,
+      endpoint: attachment.kind === 'image' ? '/msg/send_image' : '/msg/send_file',
+      data: { ...upload.sendFields, to_username: job.address.target },
+    }),
     recordOutgoing(target, text) {
       const limit = groupHistoryLimit(readConfig().groups?.[target]);
       if (limit) {
@@ -125,17 +167,29 @@ async function runSender(outbox, history, stopping) {
       }
     },
   });
-  let nextHeartbeat = 0;
-  let nextProbe = 0;
-  let lastGuid;
   await runSenderLoop({
-    acquire: () => lockSender(DATA_DIR), stopping, notice: notifyOwner,
+    stopping, notice: notifyOwner,
+    async acquire() {
+      const lock = await lockSender(DATA_DIR);
+      if (!lock) return null;
+      return {
+        async close() {
+          clearInterval(heartbeatTimer);
+          await heartbeatWrite;
+          setMediaServer(undefined);
+          await lock.close();
+        },
+      };
+    },
     async tick() {
-      const now = Date.now();
-      if (now >= nextHeartbeat) {
-        await writeJson(path.join(state, 'heartbeat.json'), { time: now });
-        nextHeartbeat = now + 10_000;
+      if (!media) {
+        media = await openMediaServer({ directory: DATA_DIR, getPublicUrl });
+        setMediaServer(media);
+        await heartbeat();
+        heartbeatTimer = setInterval(heartbeat, 10_000);
       }
+      if (heartbeatError) throw heartbeatError;
+      const now = Date.now();
       const config = readConfig();
       const guid = config.enabled ? config.account?.guid : undefined;
       if (guid && (guid !== lastGuid || now >= nextProbe)) {

@@ -133,7 +133,8 @@ export function createOutbox(directory, clock = Date.now, lockFile = acquireFile
         for (const attachment of attachments) copies.push(await copyAttachment(attachment, staging, copies.length));
         const segments = [
           ...texts.map(text => ({ text, status: 'queued' })),
-          ...copies.map((_, attachment) => ({ attachment, status: 'queued' })),
+          ...['image', 'file'].flatMap(kind => copies.flatMap((copy, attachment) =>
+            copy.kind === kind ? [{ attachment, status: 'queued' }] : [])),
         ];
         return await locked(async names => {
           const active = await pending(names);

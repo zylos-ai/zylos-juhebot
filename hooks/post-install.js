@@ -30,8 +30,6 @@ console.log('[post-install] Running juhebot-specific setup...\n');
 // 1. Create subdirectories
 console.log('Creating subdirectories...');
 fs.mkdirSync(path.join(DATA_DIR, 'logs'), { recursive: true });
-// Add more subdirectories as needed
-// fs.mkdirSync(path.join(DATA_DIR, 'media'), { recursive: true });
 console.log('  - logs/');
 
 // 2. Create default config if not exists
@@ -53,4 +51,5 @@ if (!fs.existsSync(configPath)) {
 
 // Note: PM2 service is started by Claude after this hook completes.
 
+console.log('Disable reverse-proxy access logging for /juhebot/webhook/* and /juhebot/media/* before enabling these routes.');
 console.log('\n[post-install] Complete!');

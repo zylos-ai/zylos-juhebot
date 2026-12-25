@@ -164,7 +164,7 @@ test('the worker uploads every attachment before attempting a send', async t => 
   assert.equal(uploadCount, 2);
   assert.equal(f.calls.length, 0);
   assert.equal(f.notices.length, 1);
-  assert.match(f.notices[0], /attachment upload failed/);
+  assert.match(f.notices[0], /attachment upload failed.*file\.txt/);
   assert.ok((await f.result(job)).segments.every(segment => segment.status === 'cancelled'));
 });
 
@@ -570,4 +570,21 @@ test('the next queue read completes an interrupted archive and removes attachmen
   await assert.rejects(stat(staged), { code: 'ENOENT' });
   const archived = path.join(f.directory, 'outbox', 'done', job.id, 'job.json');
   assert.equal(JSON.parse(await readFile(archived)).finishedAt, f.clock());
+});
+
+test('outbound attachments send after text in image then file order', async t => {
+  const f = await fixture(t);
+  const attachment = await f.attachment();
+  await f.enqueue(['message'], endpoint, [attachment, { ...attachment, kind: 'image' }]);
+  const order = [];
+  const worker = f.worker({
+    call: async () => { order.push('text'); },
+    upload: async () => 'fake-reference',
+    sendAttachment: async ({ attachment }) => { order.push(attachment.kind); },
+  });
+  for (let index = 0; index < 3; index += 1) {
+    await worker.tick();
+    f.advance(15_000);
+  }
+  assert.deepEqual(order, ['text', 'image', 'file']);
 });
