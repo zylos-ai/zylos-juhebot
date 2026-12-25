@@ -125,7 +125,6 @@ export function createDispatcher({
       const kind = item.msg_type === 3 ? 'image' : 'file';
       try {
         mediaPath = await downloadMedia({ account: config.account, kind, item, messageId: id });
-        if (kind === 'file' && typeof item.file_name === 'string') deliveredText = '[File: ' + displayName(item.file_name) + ']';
       } catch {
         deliveredText = kind === 'image' ? '[Image (download failed)]' : '[File (download failed)]';
       }

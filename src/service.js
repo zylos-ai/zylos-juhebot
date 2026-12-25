@@ -18,7 +18,7 @@ import { createHealth } from './lib/health.js';
 import { createRoster } from './lib/roster.js';
 import { openMediaServer } from './lib/media-server.js';
 import { createOpenMediaBackend } from './lib/media/cdn-open.js';
-import { pruneIncomingMedia, saveIncomingMedia } from './lib/media/download-guard.js';
+import { DownloadError, pruneIncomingMedia } from './lib/media/download-guard.js';
 
 export async function main({ port = 3497 } = {}) {
   if (!readConfig().enabled) return;
@@ -109,9 +109,7 @@ export async function main({ port = 3497 } = {}) {
       journal, log, getConfig: readOwnerConfig, getRetentionDays: () => readConfig().journalRetentionDays,
       deliver: sendToC4, notice: notifyOwner,
       history,
-      downloadMedia: ({ account, kind, item, messageId }) => saveIncomingMedia({
-        directory: mediaDirectory, account, kind, msgFields: item, messageId, downloader: mediaBackend,
-      }),
+      downloadMedia: async () => { throw new DownloadError('UPSTREAM'); },
       pruneMedia: now => {
         const days = readConfig().mediaRetentionDays;
         return pruneIncomingMedia(mediaDirectory, now, Number.isSafeInteger(days) && days > 0 ? days : 7);

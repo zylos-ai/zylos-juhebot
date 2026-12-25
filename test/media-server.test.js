@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,8 @@ async function fixture(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'juhebot-media-server-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let now = Date.now();
-  const openServer = () => openMediaServer({ directory, clock: () => now, getPublicUrl: () => BASE });
+  const openServer = () => openMediaServer({ directory, clock: () => now, getPublicUrl: () => base });
+  let base = BASE;
   let handler = await openServer();
   const server = createServer((req, res) => handler.handle(req, res));
   server.listen(0, '127.0.0.1');
@@ -32,6 +33,9 @@ async function fixture(t) {
   });
 
   return {
+    staged: createOutbox(directory).attachmentPath(job, job.attachments[0]),
+    source: filename,
+    setBase(value) { base = value; },
     stage: upload => handler.withDownload({ job, attachment: job.attachments[0] }, upload),
     request: (url, options = {}) => new Promise((resolve, reject) => {
       const req = request({
@@ -92,4 +96,33 @@ test('expired, failed, and pre-restart upload tokens all return 404', async t =>
     f.advance(600_000);
     assert.equal((await f.request(url)).status, 404);
   });
+});
+
+test('the media route refuses the wrong method, changed copy, replacement link, and insecure public base', async t => {
+  const f = await fixture(t);
+  await f.stage(async url => {
+    assert.equal((await f.request(url, { method: 'POST' })).status, 404);
+    await writeFile(f.staged, 'different size');
+    assert.equal((await f.request(url)).status, 404);
+    await rm(f.staged);
+    await symlink(f.source, f.staged);
+    assert.equal((await f.request(url)).status, 404);
+  });
+  f.setBase('http://example.invalid');
+  await assert.rejects(f.stage(async () => assert.fail('insecure upload')), /needs an HTTPS/);
+});
+
+test('temporary URLs are absent from logs on both upload outcomes', async t => {
+  const f = await fixture(t);
+  const output = [];
+  for (const method of ['log', 'info', 'warn', 'error']) {
+    t.mock.method(console, method, (...args) => output.push(...args.map(String)));
+  }
+  const urls = [];
+  await f.stage(async url => { urls.push(url); });
+  await assert.rejects(f.stage(async url => {
+    urls.push(url);
+    throw new Error('mock upload refused');
+  }));
+  for (const url of urls) assert.ok(!output.join(' ').includes(new URL(url).pathname.split('/')[3]));
 });
