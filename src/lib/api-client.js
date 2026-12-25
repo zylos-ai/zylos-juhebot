@@ -32,7 +32,6 @@ function responseOutcome(endpoint, body) {
   if (endpoint === getStatus && ['0', '1', '2'].includes(body)) return 'sent';
   const ret = body?.baseResponse?.ret;
   if (endpoint === uploadMedia && ret === undefined && typeof body?.file_id === 'string') return 'sent';
-  if (endpoint === downloadMedia && Number.isInteger(body?.errcode)) return body.errcode === 0 ? 'sent' : 'rejected';
   if (Number.isInteger(ret) && ret !== 0) return 'rejected';
   if (ret !== 0) return 'unknown';
   if (sendPaths.includes(endpoint)) {

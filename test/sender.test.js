@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, truncate, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, truncate, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -135,6 +135,8 @@ test('the worker uploads every attachment before attempting a send', async t => 
   } }).tick();
   assert.equal(uploadCount, 2);
   assert.equal(f.calls.length, 0);
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0], /attachment upload failed.*file\.txt/);
   assert.ok((await f.result(job)).segments.every(segment => segment.status === 'cancelled'));
 });
 
@@ -316,7 +318,7 @@ test('sender retries the lock and a transient queue read error and throttles sus
   const f = await fixture(t);
   let attempts = 0;
   let cycles = 0;
-  let alerts = 0;
+  const alertTimes = [];
   let released = false;
   let now = 0;
   await f.enqueue(['recovered']);
@@ -332,11 +334,11 @@ test('sender retries the lock and a transient queue read error and throttles sus
     clock: () => now,
     sleep: async () => { now += 60_000; },
     warn() {},
-    notice: async () => { alerts += 1; },
+    notice: async () => { alertTimes.push(now); },
   });
   assert.equal(attempts, 2);
   assert.deepEqual(f.calls, ['recovered']);
-  assert.equal(alerts, 1);
+  assert.deepEqual(alertTimes, [480_000]);
   assert.ok(released);
 });
 
@@ -378,6 +380,7 @@ test('stale worker status is refreshed before allowing a send', async t => {
   const requests = [];
   await f.worker({ call: async request => { requests.push(request); return '2'; } }).tick();
   assert.deepEqual(requests.map(request => request.endpoint), ['/client/get_client_status', '/msg/send_text']);
+  assert.equal(requests[1].expectedGuid, guid);
 });
 
 test('permission revoked during attachment upload prevents the first send', async t => {
@@ -414,14 +417,20 @@ test('outbox prunes abandoned staging and expired results while preserving live 
   await worker.tick();
   f.advance(15_000);
   await worker.tick();
-  const pending = await f.enqueue(['unprocessed']);
   const staging = path.join(f.directory, 'outbox', '.staging-abandoned');
+  const recent = path.join(f.directory, 'outbox', '.staging-active');
   await mkdir(staging);
+  await mkdir(recent);
   await utimes(staging, new Date(f.clock() - 3_600_001), new Date(f.clock() - 3_600_001));
-  await f.outbox.prune(2);
-  await assert.rejects(readFile(path.join(staging, 'job.json')), { code: 'ENOENT' });
+  f.config.outboxResultRetentionDays = 2;
+  f.advance(86_400_000);
+  await utimes(recent, new Date(f.clock()), new Date(f.clock()));
+  await worker.tick();
+  await assert.rejects(stat(staging), { code: 'ENOENT' });
+  assert.equal((await stat(recent)).isDirectory(), true);
   await assert.rejects(readFile(path.join(f.directory, 'outbox', 'done', completed.id, 'attachment-0')), { code: 'ENOENT' });
   assert.equal((await f.result(completed)).reason, 'sent');
+  const pending = await f.enqueue(['unprocessed']);
   f.advance(2 * 86_400_000);
   await f.outbox.prune(2);
   await assert.rejects(f.result(completed), { code: 'ENOENT' });
@@ -485,6 +494,55 @@ test('admission counts existing segments and rejects empty or oversized attachme
   assert.equal((await f.outbox.next()).id, first.id);
 });
 
+test('a recovery success clears the sustained-failure clock', async () => {
+  let now = 0;
+  const ticks = [false, true, false];
+  const notices = [];
+  await runSenderLoop({
+    acquire: async () => ({ close: async () => {} }),
+    stopping: () => ticks.length === 0,
+    clock: () => now,
+    sleep: async () => { now += 360_000; },
+    warn() {},
+    notice: async message => { notices.push(message); },
+    async tick() {
+      if (!ticks.shift()) throw new Error('mock transient failure');
+    },
+  });
+  assert.deepEqual(notices, []);
+});
+
+test('the next queue read completes an interrupted archive and removes attachment copies', async t => {
+  const f = await fixture(t);
+  const job = await f.enqueue([], endpoint, [await f.attachment()]);
+  const broken = { ...f.outbox, archive: async () => { throw new Error('mock archive failure'); } };
+  const worker = f.worker({ outbox: broken, upload: async () => 'fake-id', sendAttachment: async () => {} });
+  await worker.tick();
+  assert.equal((await f.result(job)).reason, 'sent');
+  const staged = f.outbox.attachmentPath(job, job.attachments[0]);
+  assert.equal((await stat(staged)).isFile(), true);
+  await worker.tick();
+  await assert.rejects(stat(staged), { code: 'ENOENT' });
+  const archived = path.join(f.directory, 'outbox', 'done', job.id, 'job.json');
+  assert.equal(JSON.parse(await readFile(archived)).finishedAt, f.clock());
+});
+
+test('outbound attachments send after text in image then file order', async t => {
+  const f = await fixture(t);
+  const attachment = await f.attachment();
+  await f.enqueue(['message'], endpoint, [attachment, { ...attachment, kind: 'image' }]);
+  const order = [];
+  const worker = f.worker({
+    call: async () => { order.push('text'); },
+    upload: async () => 'fake-reference',
+    sendAttachment: async ({ attachment }) => { order.push(attachment.kind); },
+  });
+  for (let index = 0; index < 3; index += 1) {
+    await worker.tick();
+    f.advance(15_000);
+  }
+  assert.deepEqual(order, ['text', 'image', 'file']);
+});
 test('the sender uses per-segment mention lists and falls back to plain text on a failed roster lookup', async t => {
   const f = await fixture(t);
   await f.enqueue(['@One', '@Two', '@One'], room);
