@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { acquireFileLock } from './file-lock.js';
 import { MAX_INTERVAL, readJson, writeJson } from './outbox.js';
 import { canSend, jobLifetime, readAccountStatus } from './send-policy.js';
 
 const MIN_INTERVAL = 15_000;
 const NOTICE_WINDOW = 600_000;
+const NOTICE_BATCH_DELAY = 30_000;
 const RETENTION_CHECK = 3_600_000;
 const GET_STATUS = '/client/get_client_status';
 
@@ -28,8 +30,7 @@ export function createSenderWorker({
   const state = path.join(directory, 'state');
   const timingFile = path.join(state, 'last-send.json');
   let nextCleanup = 0;
-  let nextExpiryNotice = 0;
-  let expirations = [];
+  const cancellations = new Map();
 
   async function alert(message) {
     try {
@@ -39,12 +40,16 @@ export function createSenderWorker({
     }
   }
 
-  async function flushExpirations() {
-    if (!expirations.length || clock() < nextExpiryNotice) return;
-    const batch = expirations;
-    expirations = [];
-    nextExpiryNotice = clock() + NOTICE_WINDOW;
-    await alert('Juhebot expired ' + batch.length + ' queued replies: ' + batch.join('; '));
+  async function flushCancellations(queueEmpty) {
+    const now = clock();
+    for (const [reason, batch] of cancellations) {
+      if (batch.items.length && now >= batch.nextNotice && (queueEmpty || now >= batch.due)) {
+        const items = batch.items.splice(0);
+        batch.nextNotice = now + NOTICE_WINDOW;
+        await alert('Juhebot cancelled ' + items.length + ' queued replies (' + reason + '): ' + items.join('; '));
+      }
+      if (!batch.items.length && now >= batch.nextNotice) cancellations.delete(reason);
+    }
   }
 
   async function finish(job, reason, index, status = 'cancelled') {
@@ -57,7 +62,7 @@ export function createSenderWorker({
     job.reason = reason;
     await outbox.save(job);
     try {
-      await outbox.cleanup(job);
+      await outbox.archive(job);
     } catch {
       console.warn('Juhebot could not clean up a finished job');
     }
@@ -65,9 +70,11 @@ export function createSenderWorker({
     const target = job.address.target;
     const confirmed = job.segments.filter(segment => segment.status === 'sent').length;
     const cancelled = job.segments.filter(segment => segment.status === 'cancelled').length;
-    if (reason === 'expired') {
-      expirations.push(target + ' at ' + new Date(job.createdAt).toISOString() + ' (' + cancelled + ' segments)');
-      await flushExpirations();
+    if (cancelled === job.segments.length && reason !== 'attachment upload failed') {
+      if (!cancellations.has(reason)) cancellations.set(reason, { items: [], nextNotice: 0, due: 0 });
+      const batch = cancellations.get(reason);
+      if (!batch.items.length) batch.due = clock() + NOTICE_BATCH_DELAY;
+      batch.items.push(target + ' at ' + new Date(job.createdAt).toISOString() + ' (' + cancelled + ' segments)');
       return;
     }
     const unknown = status === 'unknown' ? ' Segment ' + (index + 1) + ' may have been delivered.' : '';
@@ -86,7 +93,6 @@ export function createSenderWorker({
   }
 
   async function tick() {
-    await flushExpirations();
     const now = clock();
     if (now >= nextCleanup) {
       const days = (await getConfig()).outboxResultRetentionDays;
@@ -94,6 +100,7 @@ export function createSenderWorker({
       nextCleanup = now + RETENTION_CHECK;
     }
     const job = await outbox.next();
+    await flushCancellations(!job);
     if (!job) return;
     const interrupted = job.segments.findIndex(segment => segment.status === 'sending');
     if (interrupted !== -1) return finish(job, 'interrupted send', interrupted, 'unknown');
@@ -158,4 +165,38 @@ export function createSenderWorker({
 
 export async function lockSender(directory) {
   return acquireFileLock(path.join(directory, 'state', 'worker.lock'));
+}
+
+export async function runSenderLoop({
+  acquire, stopping, tick, notice, sleep = delay, clock = Date.now,
+  warn = () => console.warn('Juhebot sender could not complete a processing cycle'),
+}) {
+  let lock;
+  let failedSince;
+  let nextNotice = 0;
+  try {
+    while (!stopping()) {
+      try {
+        lock ??= await acquire();
+        if (!lock) {
+          await sleep(1000);
+          continue;
+        }
+        if (!stopping()) await tick();
+        failedSince = undefined;
+      } catch {
+        const now = clock();
+        if (failedSince === undefined) warn();
+        failedSince ??= now;
+        if (now - failedSince >= 300_000 && now >= nextNotice) {
+          nextNotice = now + NOTICE_WINDOW;
+          await notice('Juhebot sender has been unable to process its queue for at least five minutes.')
+            .catch(() => warn());
+        }
+      }
+      if (!stopping()) await sleep(1000);
+    }
+  } finally {
+    await lock?.close();
+  }
 }

@@ -12,7 +12,7 @@ import { createReceiver } from './lib/receiver.js';
 import { createApiClient } from './lib/api-client.js';
 import { createOutbox, writeJson } from './lib/outbox.js';
 import { queueReply } from './lib/send-policy.js';
-import { createSenderWorker, lockSender, probeAccount } from './lib/sender-worker.js';
+import { createSenderWorker, lockSender, probeAccount, runSenderLoop } from './lib/sender-worker.js';
 
 export async function main({ port = 3497 } = {}) {
   if (!readConfig().enabled) return;
@@ -113,11 +113,6 @@ export async function main({ port = 3497 } = {}) {
 }
 
 async function runSender(outbox, history, stopping) {
-  const lock = await lockSender(DATA_DIR);
-  if (!lock) {
-    console.warn('Juhebot sender is already running');
-    return;
-  }
   const state = path.join(DATA_DIR, 'state');
   const call = createApiClient({ getConfig: readConfig, stateDirectory: state });
   const worker = createSenderWorker({
@@ -132,8 +127,9 @@ async function runSender(outbox, history, stopping) {
   let nextHeartbeat = 0;
   let nextProbe = 0;
   let lastGuid;
-  try {
-    while (!stopping()) {
+  await runSenderLoop({
+    acquire: () => lockSender(DATA_DIR), stopping, notice: notifyOwner,
+    async tick() {
       const now = Date.now();
       if (now >= nextHeartbeat) {
         await writeJson(path.join(state, 'heartbeat.json'), { time: now });
@@ -148,9 +144,6 @@ async function runSender(outbox, history, stopping) {
         nextProbe = now + 300_000;
       }
       if (!stopping()) await worker.tick();
-      if (!stopping()) await delay(1000);
-    }
-  } finally {
-    await lock.close();
-  }
+    },
+  });
 }
