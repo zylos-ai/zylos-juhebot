@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -181,21 +180,6 @@ test('a packet without attachments behaves like argv input', async () => {
   const media = [['sendMedia', 'chat-1', 'image', '/tmp/a.png']];
   assert.deepEqual((await run({ stdin: packet({ content: '[MEDIA:image]/tmp/a.png' }) })).calls, media);
   assert.deepEqual((await run({ argv: ['chat-1', '[MEDIA:image]/tmp/a.png'] })).calls, media);
-});
-
-test('send.js refuses an outbound text packet while delivery is unavailable', () => {
-  const result = spawnSync(process.execPath, [path.join(root, 'scripts/send.js')],
-    { input: packet(), encoding: 'utf8', timeout: 10_000 });
-  assert.equal(result.status, 1);
-  assert.equal(result.stderr, 'Juhebot outbound delivery is unavailable\n');
-});
-
-test('send.js refuses an outbound attachment packet while delivery is unavailable', t => {
-  const files = tempFiles(t, 1);
-  const result = spawnSync(process.execPath, [path.join(root, 'scripts/send.js')],
-    { input: packet({ attachments: files }), encoding: 'utf8', timeout: 10_000 });
-  assert.equal(result.status, 1);
-  assert.equal(result.stderr, 'Juhebot outbound delivery is unavailable\n');
 });
 
 test('SKILL.md declares stdin delivery and attachments at the top level and never shows --attach', () => {

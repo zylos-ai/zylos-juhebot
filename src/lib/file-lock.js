@@ -61,3 +61,30 @@ export async function withFileLock(lockFile, command) {
     await lock.close();
   }
 }
+
+// Both implementations lock the inherited open file description. Keeping the
+// original descriptor open keeps the lock alive after the helper exits.
+export async function acquireFileLock(file, { wait = false } = {}) {
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const handle = await open(file, 'a', 0o600);
+  let acquired = false;
+  try {
+    const options = { stdio: ['ignore', 'ignore', 'ignore', handle.fd] };
+    const child = process.platform === 'linux'
+      ? spawn('flock', ['-E', '75', ...(wait ? ['-w', '3'] : ['-n']), '3'], options)
+      : process.platform === 'darwin'
+        ? spawn('/usr/bin/perl', ['-e', PERL_LOCK_SCRIPT, wait ? '3' : '0', '/usr/bin/true'], options)
+        : null;
+    if (!child) throw new Error('Juhebot file lock is unavailable on this platform');
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    if (code === 75 && !wait) return null;
+    if (code !== 0) throw new Error('Could not acquire Juhebot file lock');
+    acquired = true;
+    return handle;
+  } finally {
+    if (!acquired) await handle.close();
+  }
+}
