@@ -1,4 +1,4 @@
-import { allowedGroup, allowsDm, isUserSender, ownerMatches } from './access.js';
+import { allowedGroup, allowsDm, groupHistoryLimit, isUserSender, ownerMatches } from './access.js';
 import { escapeXml, formatMessage } from './format.js';
 import { parseAddress } from './session-group.js';
 
@@ -110,7 +110,7 @@ export function createDispatcher({
     const entries = history.get(address.target) ?? [];
     let limit = 0;
     if (group) {
-      limit = Number.isSafeInteger(room.historyLimit) && room.historyLimit >= 0 ? room.historyLimit : 10;
+      limit = groupHistoryLimit(room);
       if (!mentionsAccount(item, ownId)) {
         await terminal('dropped', { key, reason: 'history-only' });
         if (limit) history.set(address.target, [...(history.get(address.target) ?? []), { user_name: userName, text }].slice(-limit));

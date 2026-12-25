@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, stat, truncate, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, truncate, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -65,6 +65,10 @@ async function fixture(t) {
       child.child.stdin.end(JSON.stringify(packet));
       return child;
     },
+    submitLegacy(content) {
+      const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0' };
+      return exec(process.execPath, [sender, endpoint, content], { env, timeout: 2500 });
+    },
     async attachment() {
       const file = path.join(root, 'file.txt');
       await writeFile(file, 'fake attachment');
@@ -84,11 +88,20 @@ test('C4 delivery suppresses system notices in group and DM and drops SKIP attac
   assert.equal(await f.outbox.next(), undefined);
 });
 
+test('legacy argv media markers are rejected before queuing the local path', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submitLegacy('[MEDIA:image]/tmp/x.png'), {
+    code: 1, stderr: /SEND_FAILED Attachments require a stdin delivery packet/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
 test('C4 attachment-only delivery stages a durable copy and cleans up a rejected job', async t => {
   const f = await fixture(t);
   const attachment = await f.attachment();
   await assert.rejects(f.submit('', { attachments: [attachment, { ...attachment, path: '/nonexistent-test-path/missing' }] }));
   assert.equal(await f.outbox.next(), undefined);
+  assert.deepEqual(await readdir(path.join(f.directory, 'outbox')), []);
   await f.submit('', { attachments: [attachment] });
   const job = await f.outbox.next();
   await writeFile(attachment.path, 'replacement');
@@ -96,7 +109,7 @@ test('C4 attachment-only delivery stages a durable copy and cleans up a rejected
   assert.equal(job.segments.length, 1);
 });
 
-test('concurrent C4 replies are queued in publication order and their segments do not interleave', async t => {
+test('concurrent C4 replies do not interleave their segments', async t => {
   const f = await fixture(t);
   await Promise.all([f.submit('# One\n' + 'a'.repeat(500)), f.submit('Two\n' + 'b'.repeat(500))]);
   const first = await f.outbox.next();
@@ -107,6 +120,21 @@ test('concurrent C4 replies are queued in publication order and their segments d
   }
   assert.equal(f.calls.length, 4);
   assert.deepEqual(f.calls.slice(0, 2), first.segments.map(segment => segment.text));
+});
+
+test('the worker delivers jobs in their enqueue order even when creation times match', async t => {
+  const f = await fixture(t);
+  const messages = ['first', 'second', 'third', 'fourth', 'fifth'];
+  const ids = [];
+  for (const message of messages) ids.push((await f.enqueue([message])).id);
+  const worker = f.worker();
+  for (const message of messages) {
+    await worker.tick();
+    assert.equal(f.calls.at(-1), message);
+    f.advance(15_000);
+  }
+  assert.deepEqual(f.calls, messages);
+  assert.equal(new Set(ids.map(id => id.split('-')[0])).size, messages.length);
 });
 
 test('a second worker cannot obtain the sender lock until the first releases it', async t => {
@@ -404,15 +432,20 @@ test('outgoing history includes only confirmed group text', async t => {
   const f = await fixture(t);
   await f.enqueue(['private']);
   await f.enqueue(['public'], room, [await f.attachment()]);
+  const rejected = await f.enqueue(['rejected'], room);
   const history = [];
   const worker = f.worker({
+    call: async ({ data }) => {
+      if (data.content === 'rejected') throw Object.assign(new Error('mock refusal'), { outcome: 'rejected' });
+    },
     upload: async () => 'fake-id', sendAttachment: async () => {},
     recordOutgoing: (target, text) => history.push({ target, text }),
   });
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 4; index += 1) {
     await worker.tick();
     f.advance(15_000);
   }
+  assert.equal((await f.result(rejected)).segments[0].status, 'failed');
   assert.deepEqual(history, [{ target: '123@chatroom', text: 'public' }]);
 });
 

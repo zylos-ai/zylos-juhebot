@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { groupHistoryLimit } from './lib/access.js';
 import { sendToC4 } from './lib/bridge.js';
 import { DATA_DIR, readConfig } from './lib/config.js';
 import { openDispatchLog } from './lib/dispatch-log.js';
@@ -118,8 +119,8 @@ async function runSender(outbox, history, stopping) {
   const worker = createSenderWorker({
     directory: DATA_DIR, outbox, getConfig: readConfig, call, notice: notifyOwner,
     recordOutgoing(target, text) {
-      const limit = readConfig().groups?.[target]?.historyLimit ?? 10;
-      if (Number.isSafeInteger(limit) && limit > 0) {
+      const limit = groupHistoryLimit(readConfig().groups?.[target]);
+      if (limit) {
         history.set(target, [...(history.get(target) ?? []), { user_name: '[Connected Account]', text }].slice(-limit));
       }
     },

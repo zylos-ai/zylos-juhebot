@@ -109,6 +109,7 @@ test('unbound private messages and denied group senders cannot enter Agent conte
   await fixture.append(journal, { ...ownerMessage, msg_id: 'self', from_username: 'wxid_bot' });
   await dispatcher.run();
   assert.equal(fixture.inputs.length, 0);
+  fixture.config.groups[room].historyLimit = -1;
   const group = { is_chatroom_msg: 1, chatroom: room };
   await fixture.append(journal, { ...group, msg_id: '2', chatroom_sender: 'wxid_denied', content: 'denied text' });
   await fixture.append(journal, { ...group, msg_id: '3', chatroom_sender: 'wxid_denied', msg_type: 3 });
