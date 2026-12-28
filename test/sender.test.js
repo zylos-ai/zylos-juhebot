@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { createOutbox } from '../src/lib/outbox.js';
+import { splitText } from '../src/lib/send-policy.js';
 import { parseAddress } from '../src/lib/session-group.js';
 import { createSenderWorker, lockSender, probeAccount, runSenderLoop } from '../src/lib/sender-worker.js';
 import { createApiClient } from '../src/lib/api-client.js';
@@ -644,6 +645,16 @@ test('C4 admission converts Markdown and preserves code content and unsplit emoj
   assert.equal((await f.outbox.next()).segments[0].text,
     'Heading\nBold and link https://example.invalid and inline\n**literal**');
   await f.worker().tick();
+  for (const [input, expected] of [
+    ['See `a.js`\n## Next', 'See a.js\nNext'],
+    ['Run `ls` # list files', 'Run ls # list files'],
+    ['[`foo`](url)', 'foo url'],
+  ]) {
+    await f.submit(input);
+    assert.equal((await f.outbox.next()).segments[0].text, expected);
+    f.advance(15_000);
+    await f.worker().tick();
+  }
   await f.submit('a'.repeat(499) + '🚀');
   const job = await f.outbox.next();
   assert.deepEqual(job.segments.map(segment => segment.text), ['a'.repeat(499), '🚀']);
@@ -717,4 +728,28 @@ test('outbound attachments send after text in image then file order', async t =>
     f.advance(15_000);
   }
   assert.deepEqual(order, ['text', 'image', 'file']);
+});
+test('the sender uses per-segment mention lists and falls back to plain text on a failed roster lookup', async t => {
+  const f = await fixture(t);
+  const [marked] = splitText('`@One` @Two');
+  const job = await f.enqueue(['@One', marked, '@One'], room);
+  const [, stored] = (await f.result(job)).segments;
+  assert.deepEqual(stored.literalMentions, [0]);
+  assert.equal(stored.following, '');
+  const requests = [];
+  let lookups = 0;
+  const roster = {
+    async get() {
+      if (++lookups === 3) throw new Error('mock timeout');
+      return [{ wxid: 'fake-one', nickname: 'One' }, { wxid: 'fake-two', nickname: 'Two' }];
+    },
+  };
+  const worker = f.worker({ roster, call: async request => { requests.push(request); } });
+  for (let index = 0; index < 3; index += 1) {
+    await worker.tick();
+    f.advance(15_000);
+  }
+  assert.deepEqual(requests.map(request => [request.endpoint, request.data.at_list]), [
+    ['/msg/send_room_at', ['fake-one']], ['/msg/send_room_at', ['fake-two']], ['/msg/send_text', undefined],
+  ]);
 });

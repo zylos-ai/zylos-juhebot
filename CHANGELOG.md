@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Group replies can mention members by name once the provider's member list format is verified; until then, mentions are sent as plain text.
 - Send images and files through expiring HTTPS download links. Attachments need an
   HTTPS public address: set publicBaseUrl or configure one in Core. Incoming
   images and files show a placeholder for now.
