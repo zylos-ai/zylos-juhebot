@@ -59,5 +59,6 @@ if (!fs.existsSync(configPath)) {
 
 console.log('Use a dedicated WeChat account. Provider automation can lead to account restrictions.');
 console.log('Keep owner alerts on Dashboard or another messaging channel.');
+console.log('Set publicBaseUrl to an HTTPS address if Core has no HTTPS public address.');
 console.log('Disable reverse-proxy access logging for /juhebot/webhook/* and /juhebot/media/* before enabling these routes.');
 console.log('\n[post-install] Complete!');

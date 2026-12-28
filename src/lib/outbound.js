@@ -26,7 +26,7 @@ export const PACKET_VERSION = 1;
 export const MAX_ATTACHMENTS = 10;
 export const ATTACHMENT_KINDS = ['image', 'file'];
 
-const MEDIA_LINE = /^\[MEDIA:(\w+)\](.+)$/;
+export const MEDIA_LINE = /^\[MEDIA:(\w+)\](.+)$/;
 
 export class OutboundError extends Error {}
 

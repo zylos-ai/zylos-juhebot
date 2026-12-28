@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdtemp, rm, writeFile, readdir, unlink } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile, readdir, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -109,6 +109,7 @@ test('unbound private messages and denied group senders cannot enter Agent conte
   await fixture.append(journal, { ...ownerMessage, msg_id: 'self', from_username: 'wxid_bot' });
   await dispatcher.run();
   assert.equal(fixture.inputs.length, 0);
+  fixture.config.groups[room].historyLimit = -1;
   const group = { is_chatroom_msg: 1, chatroom: room };
   await fixture.append(journal, { ...group, msg_id: '2', chatroom_sender: 'wxid_denied', content: 'denied text' });
   await fixture.append(journal, { ...group, msg_id: '3', chatroom_sender: 'wxid_denied', msg_type: 3 });
@@ -316,6 +317,16 @@ test('only a deliverable media message reaches the downloader and a failed downl
   assert.equal(fixture.inputs.length, 2);
   assert.match(fixture.inputs[0].content, /\[Image \(download failed\)\]/);
   assert.match(fixture.inputs[1].content, /\[File \(download failed\)\]/);
+
+  const groupMessage = { is_chatroom_msg: 1, chatroom: room, chatroom_sender: 'wxid_allowed',
+    source: '<atuserlist>wxid_bot</atuserlist>' };
+  await fixture.append(journal, { ...groupMessage, msg_id: '4', msg_type: 3 });
+  await fixture.append(journal, { ...groupMessage, msg_id: '5', content: 'followup' });
+  await dispatcher.run();
+  assert.deepEqual(downloads, ['image', 'file']);
+  assert.equal(fixture.inputs.length, 3);
+  assert.match(fixture.inputs[2].content, /\[Image\]/);
+  assert.match(fixture.inputs[2].content, /followup/);
 });
 
 test('successful inbound media appends the escaped file path and the dispatcher runs media cleanup', async t => {
@@ -344,11 +355,58 @@ test('explicit replay reuses the retained inbound record and leaves already stor
   await dispatcher.run();
   const state = path.join(fixture.directory, 'state');
   await requestReplay(state, 'test:1');
+  await assert.rejects(requestReplay(state, 'test:1'), /already pending/);
   outcome = 'stored';
   await dispatcher.run();
   await dispatcher.run();
   assert.equal(received.length, 2);
   assert.equal(received[0].endpoint, received[1].endpoint);
   assert.match(received[1].content, /hello/);
+  await assert.rejects(requestReplay(state, 'test:1'), /already stored in Core/);
   await assert.rejects(requestReplay(state, 'test:unrecognized'), /retained unknown outcome/);
+});
+
+test('replay checks the original receive time against the current owner binding', async t => {
+  const { requestReplay, enqueueReplays } = await import('../src/lib/replay.js');
+  const delivered = [];
+  const fixture = await setup(t, {
+    deliver: async input => { delivered.push(input); return 'unknown'; },
+    enqueueReplays: (journal, log) => enqueueReplays(path.join(fixture.directory, 'state'), journal, log),
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  fixture.config.owner.bound_at = new Date(time + 1000).toISOString();
+  fixture.advance(2000);
+  const state = path.join(fixture.directory, 'state');
+  await requestReplay(state, 'test:1');
+  await dispatcher.run();
+  assert.equal(delivered.length, 1);
+  const log = (await readFile(path.join(state, 'dispatch.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(log.at(-1).reason, 'denied');
+});
+
+test('dispatching a message callback refreshes the health silence timer', async t => {
+  const { createHealth } = await import('../src/lib/health.js');
+  let now = time;
+  const notices = [];
+  const fixture = await setup(t, { observeMessage: record => health.observeMessage(record) });
+  const health = createHealth({
+    directory: path.join(fixture.directory, 'state'), clock: () => now,
+    getConfig: () => fixture.config, call: async () => '2',
+    notice: async message => { notices.push(message); },
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await health.tick();
+  now += 30 * 60_000;
+  fixture.advance(30 * 60_000);
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  now += 30 * 60_000;
+  await health.tick();
+  assert.deepEqual(notices, []);
+  now += 30 * 60_000;
+  await health.tick();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /no message callbacks for 60 minutes/);
 });

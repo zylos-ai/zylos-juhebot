@@ -83,30 +83,39 @@ Keep WeChat replies brief. The sender converts Markdown to plain text and
 queues segments of up to 500 characters. A successful submission confirms that
 the reply is queued. The worker rechecks sending permission and account status
 before each segment. Delivery failures are reported to the configured owner
-alert destination.
+alert destination. When Core cannot accept a private message, the connected
+account replies to that contact with 「消息暂时无法处理，请稍后再试。」.
 
 ## Sending Files
 
 File and image sends use the component's HTTPS media route. Set
-`media.publicBaseUrl` when the deployment does not provide
-`AGENT_PUBLIC_BASE_URL`. Disable access logging for `/juhebot/media/*` at the
-reverse proxy to keep temporary download URLs out of logs.
+`publicBaseUrl` in the component configuration or configure an HTTPS public
+address in Core. Juhebot uses Core's `public_url` first, then its domain settings
+when `public_url` is unset. Without an HTTPS address, attachment delivery is
+unavailable. Disable access logging for `/juhebot/media/*` at the reverse proxy
+to keep temporary download URLs out of logs.
 
 The CDN media flows need real-account validation. Inbound images and files
 currently display a download-failed placeholder while the provider response
-format is being verified.
+format is being verified. Group images appear in conversation history as
+`[Image]` placeholders.
 
 ## Group Mentions
 
-Group replies support explicit member names. An unresolved name stays plain
-text. The provider roster response and the mobile display of mentions still
-require real-account validation. Until the roster layout is verified, group
-replies use plain-text delivery.
+In group replies, type `@` followed by the member's full group display name
+or nickname and then a space or punctuation. For example, `@Alice, please check`
+can mention Alice. `@AliceSmith` does not mention Alice. Mentions in code stay
+literal, and broadcasts such as `@all`, `@everyone`, and `@所有人` stay plain text.
+Duplicate names and unavailable rosters also use plain text. The provider roster
+format and mobile rendering still require real-account verification. Until the
+roster format is verified, group replies use plain-text delivery.
 
 ## Account Setup and Health
 
 Register the instance with `node src/admin.js add-account <alias> <guid> <wxid>`.
-Bind the owner, then use `set-callback` and `test-callback`. The callback test
+Use `set-callback` and `test-callback`. If you do not know the owner's WeChat ID,
+register the callback, ask the owner to send a private message, then use
+`recent-senders` and `set-owner` to enable private delivery. The callback test
 checks reachability. Send a controlled WeChat message to verify end-to-end
 delivery. The health check reports offline accounts and extended callback
 silence through the owner alert channel.

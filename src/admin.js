@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { DATA_DIR, readConfig } from './lib/config.js';
+import { DATA_DIR, readConfig, resolvePublicBaseUrl } from './lib/config.js';
 import { readRecentSenders } from './lib/journal.js';
 import { resetOwner, setOwner } from './lib/owner.js';
 import { apiAllowlist, createApiClient } from './lib/api-client.js';
@@ -17,7 +17,7 @@ const configArity = {
   'set-dm-policy': [1, 1], 'add-dm-allow': [1, 1], 'remove-dm-allow': [1, 1],
   'add-internal': [1, 1], 'remove-internal': [1, 1], 'add-group': [2, 2],
   'remove-group': [1, 1], 'set-group-policy': [1, 1], 'set-group-allowfrom': [1, Infinity],
-  'set-group-history-limit': [2, 2], 'set-group-send': [2, 2], 'add-account': [2, 3],
+  'set-group-history-limit': [2, 2], 'set-group-send': [2, 2], 'add-account': [3, 3],
   'rotate-callback-token': [0, 0], 'set-send-interval': [2, 2], 'allow-api': [2, 2],
 };
 const configLists = {
@@ -58,10 +58,12 @@ async function dispatch(command, args) {
     if (!guid) throw new Error('Register a Juhebot account first');
     output({ status: await probeAccount(call, guid, 'admin') });
   } else if (command === 'set-callback' && args.length === 0) {
-    if (!config.owner?.bound) throw new Error('Bind the owner before registering the callback');
     await call({ caller: 'admin', endpoint: '/client/set_notify_url', expectedGuid: config.account?.guid,
-      data: { notify_url: callbackUrl(config, config.media?.publicBaseUrl || process.env.AGENT_PUBLIC_BASE_URL) } });
+      data: { notify_url: callbackUrl(config, resolvePublicBaseUrl(config)) } });
     console.log('Juhebot callback registered');
+    if (!config.owner?.bound) {
+      console.warn('Private messages will not wake the agent until the owner is bound. Use recent-senders to find the WeChat ID, then run set-owner.');
+    }
   } else if (command === 'test-callback' && args.length === 0) {
     await call({ caller: 'admin', endpoint: '/open/TestCallback', expectedGuid: config.account?.guid });
     console.log('Juhebot accepted the callback test. Check the listener for the 11001 event.');

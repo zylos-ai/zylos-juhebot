@@ -72,7 +72,7 @@ export const configCommands = {
     requireValue(!config.account?.guid, 'Only one Juhebot account can be registered');
     requireValue(/^[a-z0-9-]{1,40}$/.test(alias ?? '') && /^[A-Za-z0-9_-]{1,128}$/.test(guid ?? ''),
       'Expected a valid lowercase alias and instance GUID');
-    config.account = { alias, guid, ...(wxid && { wxid: userId(wxid) }) };
+    config.account = { alias, guid, wxid: userId(wxid) };
   },
   'rotate-callback-token': config => {
     config.callback_token = randomBytes(32).toString('base64url');

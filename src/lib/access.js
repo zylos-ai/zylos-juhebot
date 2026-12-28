@@ -33,3 +33,8 @@ export function allowedGroup(config, address, sender) {
   if (!Array.isArray(allowed)) return null;
   return allowed.length === 0 || allowed.includes('*') || allowed.includes(sender) ? group : null;
 }
+
+export function groupHistoryLimit(group) {
+  const limit = group?.historyLimit;
+  return Number.isSafeInteger(limit) && limit >= 0 ? limit : 10;
+}

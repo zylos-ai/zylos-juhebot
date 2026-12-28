@@ -8,6 +8,7 @@ const RESET_INTERVAL = 10 * MINUTE;
 const OFFLINE_EVENTS = new Set([1004, 1006, 1007, 1008]);
 
 export function callbackUrl(config, publicBase) {
+  if (!publicBase) throw new Error('Set publicBaseUrl to an HTTPS address before registering the Juhebot callback');
   const base = new URL(publicBase);
   if (base.protocol !== 'https:' || base.username || base.password) throw new Error('Juhebot requires an HTTPS public base URL');
   if (!/^[A-Za-z0-9_-]{32,}$/.test(config.callback_token ?? '')) throw new Error('Juhebot callback token is not configured');
@@ -80,10 +81,15 @@ export function createHealth({ directory, getConfig, call, notice, getPublicUrl,
           console.info('Juhebot verified the sign-in event');
           activeGuid = guid;
           await saveStatus(guid, 'online');
+          const publicBase = await getPublicUrl();
+          if (!publicBase) {
+            await alert('Set publicBaseUrl to an HTTPS address before registering the Juhebot callback.');
+            return;
+          }
           if (!await reserveReset(directory, guid, clock())) return;
           try {
             await call({ caller: 'health', endpoint: '/client/set_notify_url', expectedGuid: guid,
-              confirmedLogin: true, data: { notify_url: callbackUrl(config, await getPublicUrl()) } });
+              confirmedLogin: true, data: { notify_url: callbackUrl(config, publicBase) } });
           } catch {
             await alert('Juhebot could not reset the callback after sign-in. Check the configuration and set it again.');
             return;
@@ -91,8 +97,16 @@ export function createHealth({ directory, getConfig, call, notice, getPublicUrl,
           if (clock() - lastOffline <= 30 * MINUTE) {
             await alert('Juhebot verified sign-in and reset the callback. An offline event occurred in the preceding 30 minutes.');
           }
-        } else if ([2006, 1044, 1045].includes(notifyType)) {
-          await alert('Juhebot reported an account synchronization or group membership event (' + notifyType + ').');
+        } else if (notifyType === 2006) {
+          await alert('Juhebot reported an account synchronization failure (2006).');
+        } else if (notifyType === 1044 || notifyType === 1045) {
+          // Apifox doc-9650828 and doc-9650829 specify data.room_username.
+          const room = item?.data?.room_username;
+          const validRoom = typeof room === 'string' && /^\d+@chatroom$/.test(room);
+          const name = validRoom ? config.groups?.[room]?.name : undefined;
+          const group = validRoom ? ' ' + room + (name ? ' (' + JSON.stringify(name) + ')' : '') : '';
+          const event = notifyType === 1044 ? 'removed the account from a group' : 'reported a dissolved group';
+          await alert('Juhebot ' + event + group + ' (' + notifyType + ').');
         }
       });
     },

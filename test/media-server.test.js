@@ -108,6 +108,8 @@ test('the media route refuses the wrong method, changed copy, replacement link, 
     await symlink(f.source, f.staged);
     assert.equal((await f.request(url)).status, 404);
   });
+  f.setBase(undefined);
+  await assert.rejects(f.stage(async () => assert.fail('upload without a public address')), /Set publicBaseUrl/);
   f.setBase('http://example.invalid');
   await assert.rejects(f.stage(async () => assert.fail('insecure upload')), /needs an HTTPS/);
 });

@@ -1,4 +1,4 @@
-import { allowedGroup, allowsDm, isUserSender, ownerMatches } from './access.js';
+import { allowedGroup, allowsDm, groupHistoryLimit, isUserSender, ownerMatches } from './access.js';
 import { escapeXml, formatMessage } from './format.js';
 import { parseAddress } from './session-group.js';
 
@@ -70,7 +70,7 @@ export function createDispatcher({
       await terminal('done', { reason: 'event' });
       return;
     }
-    observeMessage?.(record);
+    if (!record.replayId) observeMessage?.(record);
     const config = await getConfig();
     const item = record.item ?? {};
     const account = config.account?.alias;
@@ -79,12 +79,15 @@ export function createDispatcher({
       ? String(item.msg_id) : item.msg_id;
     if (!config.enabled || !ownId || !/^[a-z0-9-]+$/.test(account ?? '') ||
         typeof id !== 'string' || !MESSAGE_ID.test(id) || record.guid !== config.account?.guid) {
-      await terminal('dropped', { reason: 'invalid' });
+      const key = record.replayOriginalKey && record.replayId
+        ? record.replayOriginalKey + ':replay:' + record.replayId : undefined;
+      await terminal('dropped', { key, reason: 'invalid' });
       return;
     }
-    const key = account + ':' + id + (record.replayId ? ':replay:' + record.replayId : '');
+    const originalKey = record.replayOriginalKey ?? account + ':' + id;
+    const key = originalKey + (record.replayId ? ':replay:' + record.replayId : '');
     if (log.has(key)) {
-      await terminal('dup', { key });
+      await terminal('dup', record.replayId ? {} : { key });
       return;
     }
     const group = item.is_chatroom_msg === 1;
@@ -111,8 +114,8 @@ export function createDispatcher({
     const entries = history.get(address.target) ?? [];
     let limit = 0;
     if (group) {
-      limit = Number.isSafeInteger(room.historyLimit) && room.historyLimit >= 0 ? room.historyLimit : 10;
-      if (!mentionsAccount(item, ownId)) {
+      limit = groupHistoryLimit(room);
+      if (item.msg_type === 3 || !mentionsAccount(item, ownId)) {
         await terminal('dropped', { key, reason: 'history-only' });
         if (limit) history.set(address.target, [...(history.get(address.target) ?? []), { user_name: userName, text }].slice(-limit));
         return;

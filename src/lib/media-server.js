@@ -31,7 +31,9 @@ export async function openMediaServer({ directory, getPublicUrl, clock = Date.no
       if (!JOB_ID.test(job.id) || !/^attachment-\d+$/.test(attachment.file)) {
         throw new Error('Invalid outbound media reference');
       }
-      const base = new URL(await getPublicUrl());
+      const publicBase = await getPublicUrl();
+      if (!publicBase) throw new Error('Set publicBaseUrl to an HTTPS address to send Juhebot attachments');
+      const base = new URL(publicBase);
       if (base.protocol !== 'https:' || base.username || base.password) {
         throw new Error('Juhebot media needs an HTTPS public URL');
       }

@@ -108,7 +108,7 @@ export async function openJournal(directory, {
   let tail = Promise.resolve();
   let fileToRecover;
 
-  async function appendBatch(items, receivedAt, { notifyType, guid, replayId, originalReceivedAt }) {
+  async function appendBatch(items, receivedAt, { notifyType, guid, replayId, replayOriginalKey, originalReceivedAt }) {
     if (fileToRecover) {
       seq = Math.max(seq, await recoverFile(directory, fileToRecover, warn));
       committed.set(fileToRecover, (await stat(path.join(directory, fileToRecover))).size);
@@ -121,6 +121,7 @@ export async function openJournal(directory, {
       notifyType,
       guid,
       replayId,
+      replayOriginalKey,
       originalReceivedAt,
       item,
     }) + '\n').join('');

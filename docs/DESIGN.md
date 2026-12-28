@@ -11,5 +11,9 @@ under the component state directory shares the quota across host processes.
 Linux hosts use the `flock` utility from util-linux. macOS hosts use
 `/usr/bin/perl` for file locking. The rate limiter supports those two platforms.
 
-Message dispatch, outbound delivery, media transfer, and health administration
-are implemented in subsequent changes.
+Outbound replies go through a durable queue under the component data directory.
+`send.js` checks the send permission, heartbeat and account status, then publishes
+a job in FIFO order. A single worker holds the sender lock, waits 15 to 30 seconds
+between sends, rechecks permission and account status before each segment, and
+never resends a segment whose result is unknown. Media transfer and health
+administration are implemented in subsequent changes.

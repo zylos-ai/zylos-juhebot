@@ -21,8 +21,8 @@ async function fixture(t) {
   const requests = [];
   const notices = [];
   const clock = () => now;
-  const start = () => createHealth({
-    directory, getConfig: () => config, clock, getPublicUrl: () => 'https://example.invalid',
+  const start = (settings = config) => createHealth({
+    directory, getConfig: () => settings, clock, getPublicUrl: () => 'https://example.invalid',
     call: async request => { requests.push(request); return status; },
     notice: async message => { notices.push(message); },
   });
@@ -109,4 +109,119 @@ test('sustained dispatch failures alert once per ten minutes after five minutes 
     notice: async message => { notices.push([clock, message]); },
   });
   assert.deepEqual(notices.map(([time]) => time), [300_000, 900_000]);
+});
+
+test('offline events alert once per outage and a prompt sign-in reports the prior outage', async t => {
+  const f = await fixture(t);
+  const health = f.start();
+  await health.event({ notifyType: 1004, guid });
+  await health.event({ notifyType: 1004, guid });
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0], /offline.*sign in/);
+  f.advance(29 * 60_000);
+  await health.event({ notifyType: 1003, guid, item: { data: { username: 'fake-self' } } });
+  assert.equal(f.notices.length, 2);
+  assert.match(f.notices[1], /offline event occurred in the preceding 30 minutes/);
+});
+
+test('an unsuccessful automatic callback reset asks the owner to reset it manually', async t => {
+  const f = await fixture(t);
+  const health = createHealth({
+    directory: f.directory, getConfig: () => config, clock: f.clock,
+    getPublicUrl: () => 'https://example.invalid',
+    call: async () => { throw new Error('mock callback refusal'); },
+    notice: async message => { f.notices.push(message); },
+  });
+  await health.event({ notifyType: 1003, guid, item: { data: { username: 'fake-self' } } });
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0], /could not reset the callback.*set it again/);
+});
+
+test('sync errors and group membership events alert with the documented group identifier', async t => {
+  const f = await fixture(t);
+  const health = createHealth({
+    directory: f.directory, clock: f.clock,
+    getConfig: () => ({ ...config, groups: { '123@chatroom': { name: 'Fixture Group' } } }),
+    notice: async message => { f.notices.push(message); },
+  });
+  await health.event({ notifyType: 2006, guid });
+  // Apifox doc-9650828 and doc-9650829 specify data.room_username.
+  await health.event({ notifyType: 1044, guid, item: { data: { room_username: '123@chatroom' } } });
+  await health.event({ notifyType: 1045, guid, item: { data: { room_username: '456@chatroom' } } });
+  await health.event({ notifyType: 1045, guid, item: { data: { room_username: 'invalid-group' } } });
+  assert.equal(f.notices.length, 4);
+  assert.match(f.notices[0], /synchronization failure.*2006/);
+  assert.match(f.notices[1], /123@chatroom.*Fixture Group.*1044/);
+  assert.match(f.notices[2], /456@chatroom.*1045/);
+  assert.doesNotMatch(f.notices[3], /invalid-group/);
+});
+
+test('status failures count only consecutive polls and alert once per failure streak', async t => {
+  const f = await fixture(t);
+  const health = f.start();
+  for (const status of [undefined, '2', undefined]) {
+    f.setStatus(status);
+    await health.tick();
+    f.advance(300_000);
+  }
+  assert.deepEqual(f.notices, []);
+  await health.tick();
+  f.advance(300_000);
+  await health.tick();
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0], /Two consecutive/);
+});
+
+test('polling can discover an offline account and a zero silence threshold disables reminders', async t => {
+  const f = await fixture(t);
+  const health = f.start({ ...config, noEventNoticeMinutes: 0 });
+  f.setStatus('1');
+  await health.tick();
+  assert.equal(await f.readStatus(), 'offline');
+  assert.match(f.notices[0], /status reports the account offline/);
+  f.setStatus('2');
+  f.advance(3_600_000);
+  await health.tick();
+  assert.equal(await f.readStatus(), 'online');
+  assert.equal(f.notices.length, 1);
+});
+
+test('callback reset requires HTTPS and a valid callback token before calling the API', async t => {
+  const { callbackUrl } = await import('../src/lib/health.js');
+  const f = await fixture(t);
+  const cases = [
+    [config, 'http://example.invalid', /HTTPS/],
+    [{ ...config, callback_token: undefined }, 'https://example.invalid', /token/],
+  ];
+  for (const [settings, base, error] of cases) {
+    assert.throws(() => callbackUrl(settings, base), error);
+    const health = createHealth({
+      directory: f.directory, getConfig: () => settings, getPublicUrl: () => base, clock: f.clock,
+      call: async input => { f.requests.push(input); },
+      notice: async () => {},
+    });
+    await health.event({ notifyType: 1003, guid, item: { data: { username: 'fake-self' } } });
+    f.advance(600_000);
+  }
+  assert.deepEqual(f.requests, []);
+});
+
+test('dispatch recovery resets failure timing and a disposition write failure stops further dispatch', async () => {
+  const dispositions = [new Error('read failure'), null, new Error('read failure'),
+    Object.assign(new Error('write failure'), { code: 'DISPATCH_LOG_WRITE' }), null];
+  let now = 0;
+  let calls = 0;
+  const notices = [];
+  await runDispatcherLoop({
+    dispatcher: { async run() {
+      const failure = dispositions[calls++];
+      if (failure) throw failure;
+    } },
+    stopping: () => calls >= dispositions.length, clock: () => now,
+    sleep: async () => { now += 360_000; }, warn() {},
+    notice: async message => { notices.push(message); },
+  });
+  assert.equal(calls, 4);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /stopped dispatching after a state write failure/);
 });

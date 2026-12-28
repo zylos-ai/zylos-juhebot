@@ -2,8 +2,9 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { groupHistoryLimit } from './lib/access.js';
 import { sendToC4 } from './lib/bridge.js';
-import { DATA_DIR, readConfig } from './lib/config.js';
+import { DATA_DIR, readConfig, resolvePublicBaseUrl } from './lib/config.js';
 import { openDispatchLog } from './lib/dispatch-log.js';
 import { createDispatcher } from './lib/dispatcher.js';
 import { openJournal } from './lib/journal.js';
@@ -91,7 +92,7 @@ export async function main({ port = 3497 } = {}) {
   const mediaBackend = createOpenMediaBackend({ call });
   const roster = createRoster({ call });
   const mediaDirectory = path.join(DATA_DIR, 'media');
-  const getPublicUrl = () => readConfig().media?.publicBaseUrl || process.env.AGENT_PUBLIC_BASE_URL;
+  const getPublicUrl = () => resolvePublicBaseUrl(readConfig());
   const health = createHealth({ directory: state, getConfig: readConfig, call, notice: notifyOwner, getPublicUrl });
   const sender = runSender({ outbox, history, call, state, mediaBackend, roster, health, getPublicUrl,
     stopping: () => stopping, setMediaServer: server => { mediaServer = server; },
@@ -122,6 +123,7 @@ export async function main({ port = 3497 } = {}) {
       enqueueReplays: (journal, log) => enqueueReplays(state, journal, log),
       handleEvent: async record => {
         const { notifyType, guid, item } = record;
+        // https://weixins.apifox.cn/doc-9566473.md documents the changed room in data.chatroomUserName.
         if (notifyType === 1210) roster.invalidate(guid, item?.data?.chatroomUserName);
         await health.event(record);
         console.info('Juhebot callback event received', notifyType);
@@ -186,8 +188,8 @@ async function runSender({ outbox, history, stopping, call, state, mediaBackend,
       data: { ...upload.sendFields, to_username: job.address.target },
     }),
     recordOutgoing(target, text) {
-      const limit = readConfig().groups?.[target]?.historyLimit ?? 10;
-      if (Number.isSafeInteger(limit) && limit > 0) {
+      const limit = groupHistoryLimit(readConfig().groups?.[target]);
+      if (limit) {
         history.set(target, [...(history.get(target) ?? []), { user_name: '[Connected Account]', text }].slice(-limit));
       }
     },
