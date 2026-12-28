@@ -1,6 +1,6 @@
 ---
 name: juhebot
-version: 0.1.0
+version: 1.0.0
 description: Connect a personal WeChat account to Zylos through Juhebot webhooks.
 type: communication
 

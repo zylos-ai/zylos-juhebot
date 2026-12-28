@@ -1,6 +1,6 @@
 {
   "name": "zylos-juhebot",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "A Zylos communication component for personal WeChat via Juhebot",
   "type": "module",
   "main": "src/index.js",
