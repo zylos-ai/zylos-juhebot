@@ -51,5 +51,6 @@ if (!fs.existsSync(configPath)) {
 
 // Note: PM2 service is started by Claude after this hook completes.
 
+console.log('Set publicBaseUrl to an HTTPS address if Core has no HTTPS public address.');
 console.log('Disable reverse-proxy access logging for /juhebot/webhook/* and /juhebot/media/* before enabling these routes.');
 console.log('\n[post-install] Complete!');

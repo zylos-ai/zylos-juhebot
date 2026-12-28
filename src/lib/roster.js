@@ -17,6 +17,7 @@ export function createRoster({ call, decode, clock = Date.now }) {
     },
     async get(guid, room) {
       if (!GROUP_ID.test(room)) throw new Error('Invalid Juhebot group');
+      if (typeof decode !== 'function') throw new Error('Unverified Juhebot roster response format');
       const key = keyFor(guid, room);
       const entry = cache.get(key);
       if (entry && clock() < entry.expiresAt) return entry.members;
@@ -25,8 +26,7 @@ export function createRoster({ call, decode, clock = Date.now }) {
         caller: 'worker', endpoint: '/room/get_chatroom_member_detail', expectedGuid: guid,
         data: { room_username: room },
       }).then(response => {
-        // There is no documented WeChat member response layout yet.
-        const members = decode?.(response);
+        const members = decode(response);
         if (!Array.isArray(members)) throw new Error('Unrecognized Juhebot roster response');
         const valid = members.filter(member => typeof member?.wxid === 'string' && WECHAT_ID.test(member.wxid))
           .map(member => ({

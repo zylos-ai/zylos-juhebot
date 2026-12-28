@@ -109,6 +109,7 @@ test('unbound private messages and denied group senders cannot enter Agent conte
   await fixture.append(journal, { ...ownerMessage, msg_id: 'self', from_username: 'wxid_bot' });
   await dispatcher.run();
   assert.equal(fixture.inputs.length, 0);
+  fixture.config.groups[room].historyLimit = -1;
   const group = { is_chatroom_msg: 1, chatroom: room };
   await fixture.append(journal, { ...group, msg_id: '2', chatroom_sender: 'wxid_denied', content: 'denied text' });
   await fixture.append(journal, { ...group, msg_id: '3', chatroom_sender: 'wxid_denied', msg_type: 3 });
@@ -316,6 +317,16 @@ test('only a deliverable media message reaches the downloader and a failed downl
   assert.equal(fixture.inputs.length, 2);
   assert.match(fixture.inputs[0].content, /\[Image \(download failed\)\]/);
   assert.match(fixture.inputs[1].content, /\[File \(download failed\)\]/);
+
+  const groupMessage = { is_chatroom_msg: 1, chatroom: room, chatroom_sender: 'wxid_allowed',
+    source: '<atuserlist>wxid_bot</atuserlist>' };
+  await fixture.append(journal, { ...groupMessage, msg_id: '4', msg_type: 3 });
+  await fixture.append(journal, { ...groupMessage, msg_id: '5', content: 'followup' });
+  await dispatcher.run();
+  assert.deepEqual(downloads, ['image', 'file']);
+  assert.equal(fixture.inputs.length, 3);
+  assert.match(fixture.inputs[2].content, /\[Image\]/);
+  assert.match(fixture.inputs[2].content, /followup/);
 });
 
 test('successful inbound media appends the escaped file path and the dispatcher runs media cleanup', async t => {

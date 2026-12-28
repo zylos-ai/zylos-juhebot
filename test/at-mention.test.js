@@ -13,10 +13,17 @@ test('explicit mentions use the longest exact unambiguous name outside code, ema
   assert.deepEqual(resolveMentions(rejected, rosterMembers, 'fake-self'), []);
 });
 
+test('a longer token cannot resolve to a shorter member name', () => {
+  const [segment] = splitText('@Samuel @Sam2');
+  assert.deepEqual(resolveMentions(segment, [{ wxid: 'fake-sam', nickname: 'Sam' }]), []);
+});
+
 test('mentions use separate lists by segment and a multi-word match cut across a boundary stays literal', () => {
-  const segments = splitText('@Alice ' + 'x'.repeat(483) + ' @Alice Smith ' + 'y'.repeat(300) + ' @ALICE SMITH');
+  const segments = splitText('Review ' + 'x'.repeat(483) + ' @Alice Smith ' + 'y'.repeat(300) + ' @ALICE SMITH');
   assert.equal(segments.length, 2);
-  assert.deepEqual(resolveMentions(segments[0], rosterMembers), ['fake-alice']);
+  assert.ok(segments[0].text.endsWith('@Alice'));
+  assert.ok(segments[1].text.startsWith('Smith '));
+  assert.deepEqual(resolveMentions(segments[0], rosterMembers), []);
   assert.deepEqual(resolveMentions(segments[1], rosterMembers), ['fake-alice-smith']);
   assert.ok(segments.every(segment => segment.text.length <= 500));
 });
@@ -30,23 +37,31 @@ test('member lookups are scoped by account and room, expire after an hour and in
   });
   const guid = 'fake-guid';
   const room = '123@chatroom';
+  const secondRoom = '456@chatroom';
   await Promise.all([roster.get(guid, room), roster.get(guid, room)]);
-  assert.equal(requests.length, 1);
+  await roster.get(guid, secondRoom);
   await roster.get('other-guid', room);
-  assert.equal(requests.length, 2);
-  roster.invalidate(guid, '456@chatroom');
-  await roster.get(guid, room);
-  assert.equal(requests.length, 2);
-  roster.invalidate(guid, room);
+  assert.equal(requests.length, 3);
+  roster.invalidate(guid, undefined);
   await roster.get(guid, room);
   assert.equal(requests.length, 3);
+
+  roster.invalidate(guid, room);
+  await roster.get(guid, room);
+  await roster.get(guid, secondRoom);
+  await roster.get('other-guid', room);
+  assert.equal(requests.length, 4);
   now += 3_600_000;
   await roster.get(guid, room);
-  assert.equal(requests.length, 4);
-  assert.equal(requests[0].data.room_username, room);
+  assert.equal(requests.length, 5);
+  assert.deepEqual(requests.slice(3).map(request => [request.expectedGuid, request.data.room_username]), [
+    [guid, room], [guid, room],
+  ]);
 });
 
-test('an unverified provider response cannot introduce mention recipients', async () => {
-  const roster = createRoster({ call: async () => ({ baseResponse: { ret: 0 } }) });
-  await assert.rejects(roster.get('fake-guid', '123@chatroom'), /Unrecognized Juhebot roster/);
+test('a roster without a verified decoder fails before calling the provider', async () => {
+  let calls = 0;
+  const roster = createRoster({ call: async () => { calls += 1; } });
+  await assert.rejects(roster.get('fake-guid', '123@chatroom'), /Unverified Juhebot roster response format/);
+  assert.equal(calls, 0);
 });

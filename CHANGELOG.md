@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stage outgoing media behind expiring download URLs and validate incoming media as a bounded byte stream.
 
 - Queue authorized text replies with durable recovery, pacing, and owner notices
-  for failed or uncertain delivery.
+  for failed or uncertain delivery. When Core cannot accept a private message,
+  the connected account tells the contact to try again later.
 
 - Add authenticated Juhebot callbacks, a durable event journal, and an API client.
 - Dispatch authorized inbound messages with durable disposition records, group history, and explicit owner binding.
