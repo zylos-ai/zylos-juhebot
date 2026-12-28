@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,7 @@ async function fixture(t) {
   return {
     staged: createOutbox(directory).attachmentPath(job, job.attachments[0]),
     source: filename,
+    tokenFile: path.join(directory, 'state', 'media-tokens.json'),
     setBase(value) { base = value; },
     stage: upload => handler.withDownload({ job, attachment: job.attachments[0] }, upload),
     request: (url, options = {}) => new Promise((resolve, reject) => {
@@ -82,6 +83,14 @@ test('live download tokens support HEAD, Range fallback, concurrency and a disco
 
 test('expired, failed, and pre-restart upload tokens all return 404', async t => {
   const f = await fixture(t);
+  let failedUrl;
+  await assert.rejects(f.stage(async url => {
+    failedUrl = url;
+    assert.equal((await f.request(url)).status, 200);
+    throw new Error('mock upload failure');
+  }), /mock upload failure/);
+  assert.equal((await f.request(failedUrl)).status, 404);
+
   let obsolete;
   await assert.rejects(f.stage(async url => {
     obsolete = url;
@@ -95,6 +104,20 @@ test('expired, failed, and pre-restart upload tokens all return 404', async t =>
     assert.equal((await f.request(url)).status, 200);
     f.advance(600_000);
     assert.equal((await f.request(url)).status, 404);
+  });
+});
+
+test('restart clears corrupt token state and revokes existing download URLs', async t => {
+  const f = await fixture(t);
+  await f.stage(async url => {
+    assert.equal((await f.request(url)).status, 200);
+    await writeFile(f.tokenFile, '{invalid JSON');
+    await f.restart();
+    assert.deepEqual(JSON.parse(await readFile(f.tokenFile, 'utf8')), {});
+    assert.equal((await f.request(url)).status, 404);
+  });
+  await f.stage(async url => {
+    assert.equal((await f.request(url)).body, CONTENT);
   });
 });
 

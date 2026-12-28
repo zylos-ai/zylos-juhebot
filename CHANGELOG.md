@@ -10,14 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Monitor account health, throttle callback resets, and add administrative controls for access and delivery.
-
-- Resolve explicit group mentions using a per-account room roster and fall back to plain text on lookup failure.
-
-- Stage outgoing media behind expiring download URLs and validate incoming media as a bounded byte stream.
+- Group replies can mention members by name once the provider's member list format is verified; until then, mentions are sent as plain text.
+- Send images and files through expiring HTTPS download links. Attachments need an
+  HTTPS public address: set publicBaseUrl or configure one in Core. Incoming
+  images and files show a placeholder for now.
 
 - Queue authorized text replies with durable recovery, pacing, and owner notices
   for failed or uncertain delivery. When Core cannot accept a private message,
-  the connected account tells the contact to try again later.
+  the connected account tells the contact to try again later. A standalone
+  `[MEDIA:]` line without an attachment is refused; send files with
+  `c4-send --attach`.
 
 - Add authenticated Juhebot callbacks, a durable event journal, and an API client.
 - Dispatch authorized inbound messages with durable disposition records, group history, and explicit owner binding.
