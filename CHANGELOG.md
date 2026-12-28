@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Stage outgoing media behind expiring download URLs and validate incoming media as a bounded byte stream.
+- Send images and files through expiring HTTPS download links. Attachments need an
+  HTTPS public address: set publicBaseUrl or configure one in Core. Incoming
+  images and files show a placeholder for now.
 
 - Queue authorized text replies with durable recovery, pacing, and owner notices
   for failed or uncertain delivery. When Core cannot accept a private message,

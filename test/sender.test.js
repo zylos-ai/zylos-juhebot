@@ -17,9 +17,10 @@ const room = 'test|room:123@chatroom';
 const guid = 'fake-guid';
 const sender = new URL('../scripts/send.js', import.meta.url).pathname;
 
-async function fixture(t, { publicBaseUrl = 'https://media.example.invalid' } = {}) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'juhebot-sender-'));
-  t.after(() => rm(root, { force: true, recursive: true }));
+async function fixture(t, {
+  publicBaseUrl = 'https://media.example.invalid', tempBase = os.tmpdir(),
+} = {}) {
+  const root = await temporaryDirectory(t, tempBase);
   const directory = path.join(root, 'components', 'juhebot');
   const state = path.join(directory, 'state');
   await mkdir(state, { recursive: true });
@@ -36,7 +37,7 @@ async function fixture(t, { publicBaseUrl = 'https://media.example.invalid' } = 
   const calls = [];
   const notices = [];
   return {
-    config, outbox, directory, calls, notices, clock,
+    config, outbox, root, directory, calls, notices, clock,
     advance(ms) { now += ms; },
     enqueue(texts = ['first', 'second'], address = endpoint, attachments = []) {
       return outbox.enqueue({ address: parseAddress(address), guid, texts, attachments, ttl: 1_800_000 });
@@ -79,9 +80,10 @@ async function fixture(t, { publicBaseUrl = 'https://media.example.invalid' } = 
   };
 }
 
-async function restrictedAttachmentDirectory(t) {
-  const tempBase = process.platform === 'linux' ? '/dev/shm' : '/var/tmp';
-  const directory = await mkdtemp(path.join(tempBase, 'juhebot-attachment-test-'));
+const outsideTmp = process.platform === 'linux' ? '/dev/shm' : '/var/tmp';
+
+async function temporaryDirectory(t, tempBase) {
+  const directory = await mkdtemp(path.join(tempBase, 'juhebot-sender-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -146,7 +148,7 @@ test('C4 attachment-only delivery stages a durable copy and cleans up a rejected
 
 test('a packet with an attachment resolving outside publishable directories is rejected in full', async t => {
   const f = await fixture(t);
-  const outside = await restrictedAttachmentDirectory(t);
+  const outside = await temporaryDirectory(t, outsideTmp);
   const restricted = path.join(outside, 'restricted.txt');
   await writeFile(restricted, 'synthetic restricted file');
   const attachment = await f.attachment();
@@ -162,9 +164,38 @@ test('a packet with an attachment resolving outside publishable directories is r
   assert.deepEqual(f.calls, []);
 });
 
+test('C4 only accepts attachments from the workspace, component media, and system temp directories', async t => {
+  // Keep the fixture outside /tmp so it cannot mask missing or broadened rules.
+  const f = await fixture(t, { tempBase: outsideTmp });
+  const envFile = path.join(f.root, '.env');
+  await writeFile(envFile, 'FIXTURE_ONLY=yes');
+  for (const file of [path.join(f.directory, 'config.json'), envFile]) {
+    await assert.rejects(f.submit('', {
+      attachments: [{ kind: 'file', name: path.basename(file), path: file }],
+    }), { code: 1, stderr: /SEND_FAILED .*not allowed by this component/ });
+  }
+  assert.equal(await f.outbox.next(), undefined);
+
+  const media = path.join(f.root, 'components', 'other', 'media');
+  await mkdir(media, { recursive: true });
+  const mediaFile = path.join(media, 'media.txt');
+  const tempFile = path.join(await temporaryDirectory(t, '/tmp'), 'temporary.txt');
+  await writeFile(mediaFile, 'synthetic component media');
+  await writeFile(tempFile, 'synthetic temporary attachment');
+  await f.submit('', {
+    attachments: [
+      await f.attachment(),
+      { kind: 'file', name: 'media.txt', path: mediaFile },
+      { kind: 'file', name: 'temporary.txt', path: tempFile },
+    ],
+  });
+  const job = await f.outbox.next();
+  assert.deepEqual(job.attachments.map(attachment => attachment.name), ['file.txt', 'media.txt', 'temporary.txt']);
+});
+
 test('C4 delivery excludes symlinked component media directories from the attachment allowlist', async t => {
   const f = await fixture(t);
-  const restricted = await restrictedAttachmentDirectory(t);
+  const restricted = await temporaryDirectory(t, outsideTmp);
   const file = path.join(restricted, 'file.txt');
   await writeFile(file, 'synthetic attachment');
   const media = path.join(f.directory, 'media');
