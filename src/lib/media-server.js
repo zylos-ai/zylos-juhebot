@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { readJson, writeJson } from './outbox.js';
+import { writeJson } from './outbox.js';
 
 const ROUTE = '/juhebot/media/';
 const TOKEN_LIFETIME = 600_000;
@@ -17,9 +17,8 @@ export async function openMediaServer({ directory, getPublicUrl, clock = Date.no
   await mkdir(state, { recursive: true, mode: 0o700 });
   // Old tokens were issued by a worker that is no longer running. The next
   // upload attempt receives a fresh URL, including during upload recovery.
-  const oldTokens = await readJson(file);
   let tokens = Object.create(null);
-  if (oldTokens !== null) await writeJson(file, tokens);
+  await writeJson(file, tokens);
 
   async function update(next) {
     tokens = next;

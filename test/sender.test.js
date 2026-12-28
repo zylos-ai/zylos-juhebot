@@ -17,9 +17,10 @@ const room = 'test|room:123@chatroom';
 const guid = 'fake-guid';
 const sender = new URL('../scripts/send.js', import.meta.url).pathname;
 
-async function fixture(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'juhebot-sender-'));
-  t.after(() => rm(root, { force: true, recursive: true }));
+async function fixture(t, {
+  publicBaseUrl = 'https://media.example.invalid', tempBase = os.tmpdir(),
+} = {}) {
+  const root = await temporaryDirectory(t, tempBase);
   const directory = path.join(root, 'components', 'juhebot');
   const state = path.join(directory, 'state');
   await mkdir(state, { recursive: true });
@@ -27,7 +28,7 @@ async function fixture(t) {
   const clock = () => now;
   const config = {
     enabled: true, account: { alias: 'test', guid }, dmPolicy: 'allowlist',
-    dmAllowFrom: ['fake-recipient'], groups: { '123@chatroom': { send: true } },
+    dmAllowFrom: ['fake-recipient'], groups: { '123@chatroom': { send: true } }, publicBaseUrl,
   };
   await writeFile(path.join(directory, 'config.json'), JSON.stringify(config));
   await writeFile(path.join(state, 'heartbeat.json'), JSON.stringify({ time: now }));
@@ -36,7 +37,7 @@ async function fixture(t) {
   const calls = [];
   const notices = [];
   return {
-    config, outbox, directory, calls, notices, clock,
+    config, outbox, root, directory, calls, notices, clock,
     advance(ms) { now += ms; },
     enqueue(texts = ['first', 'second'], address = endpoint, attachments = []) {
       return outbox.enqueue({ address: parseAddress(address), guid, texts, attachments, ttl: 1_800_000 });
@@ -70,11 +71,21 @@ async function fixture(t) {
       return exec(process.execPath, [sender, endpoint, content], { env, timeout: 2500 });
     },
     async attachment() {
-      const file = path.join(root, 'file.txt');
+      const workspace = path.join(root, 'workspace');
+      await mkdir(workspace, { recursive: true });
+      const file = path.join(workspace, 'file.txt');
       await writeFile(file, 'fake attachment');
       return { kind: 'file', name: 'file.txt', path: file };
     },
   };
+}
+
+const outsideTmp = process.platform === 'linux' ? '/dev/shm' : '/var/tmp';
+
+async function temporaryDirectory(t, tempBase) {
+  const directory = await mkdtemp(path.join(tempBase, 'juhebot-sender-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
 }
 
 test('C4 delivery suppresses system notices in group and DM and drops SKIP attachments', async t => {
@@ -88,10 +99,34 @@ test('C4 delivery suppresses system notices in group and DM and drops SKIP attac
   assert.equal(await f.outbox.next(), undefined);
 });
 
+test('C4 delivery rejects a recipient addressed through a different account alias', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submit('reply', { endpoint: 'other|to:fake-recipient' }), {
+    code: 1, stderr: /SEND_FAILED .*permission denied/i,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
 test('legacy argv media markers are rejected before queuing the local path', async t => {
   const f = await fixture(t);
   await assert.rejects(f.submitLegacy('[MEDIA:image]/tmp/x.png'), {
-    code: 1, stderr: /SEND_FAILED Attachments require a stdin delivery packet/,
+    code: 1, stderr: /SEND_FAILED Use c4-send --attach to send files/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
+test('C4 stdin delivery rejects a media marker without attachments before queuing the local path', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submit('[MEDIA:image]/tmp/x.png'), {
+    code: 1, stderr: /SEND_FAILED Use c4-send --attach to send files/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
+test('C4 stdin delivery rejects a MIME-type media marker without attachments', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submit(' [MEDIA:image/png]/tmp/x.png\ncaption'), {
+    code: 1, stderr: /SEND_FAILED Use c4-send --attach to send files/,
   });
   assert.equal(await f.outbox.next(), undefined);
 });
@@ -113,8 +148,7 @@ test('C4 attachment-only delivery stages a durable copy and cleans up a rejected
 
 test('a packet with an attachment resolving outside publishable directories is rejected in full', async t => {
   const f = await fixture(t);
-  const outside = await mkdtemp(path.join(os.homedir(), '.juhebot-attachment-test-'));
-  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outside = await temporaryDirectory(t, outsideTmp);
   const restricted = path.join(outside, 'restricted.txt');
   await writeFile(restricted, 'synthetic restricted file');
   const attachment = await f.attachment();
@@ -128,6 +162,57 @@ test('a packet with an attachment resolving outside publishable directories is r
   assert.equal(await f.outbox.next(), undefined);
   assert.equal(uploads, 0);
   assert.deepEqual(f.calls, []);
+});
+
+test('C4 only accepts attachments from the workspace, component media, and system temp directories', async t => {
+  // Keep the fixture outside /tmp so it cannot mask missing or broadened rules.
+  const f = await fixture(t, { tempBase: outsideTmp });
+  const envFile = path.join(f.root, '.env');
+  await writeFile(envFile, 'FIXTURE_ONLY=yes');
+  for (const file of [path.join(f.directory, 'config.json'), envFile]) {
+    await assert.rejects(f.submit('', {
+      attachments: [{ kind: 'file', name: path.basename(file), path: file }],
+    }), { code: 1, stderr: /SEND_FAILED .*not allowed by this component/ });
+  }
+  assert.equal(await f.outbox.next(), undefined);
+
+  const media = path.join(f.root, 'components', 'other', 'media');
+  await mkdir(media, { recursive: true });
+  const mediaFile = path.join(media, 'media.txt');
+  const tempFile = path.join(await temporaryDirectory(t, '/tmp'), 'temporary.txt');
+  await writeFile(mediaFile, 'synthetic component media');
+  await writeFile(tempFile, 'synthetic temporary attachment');
+  await f.submit('', {
+    attachments: [
+      await f.attachment(),
+      { kind: 'file', name: 'media.txt', path: mediaFile },
+      { kind: 'file', name: 'temporary.txt', path: tempFile },
+    ],
+  });
+  const job = await f.outbox.next();
+  assert.deepEqual(job.attachments.map(attachment => attachment.name), ['file.txt', 'media.txt', 'temporary.txt']);
+});
+
+test('C4 delivery excludes symlinked component media directories from the attachment allowlist', async t => {
+  const f = await fixture(t);
+  const restricted = await temporaryDirectory(t, outsideTmp);
+  const file = path.join(restricted, 'file.txt');
+  await writeFile(file, 'synthetic attachment');
+  const media = path.join(f.directory, 'media');
+  await symlink(restricted, media, 'dir');
+  await assert.rejects(f.submit('', { attachments: [{ kind: 'file', name: 'file.txt', path: path.join(media, 'file.txt') }] }), {
+    code: 1, stderr: /SEND_FAILED .*not allowed by this component/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
+test('C4 delivery rejects attachments before queuing when the public address is missing', async t => {
+  const f = await fixture(t, { publicBaseUrl: null });
+  const attachment = await f.attachment();
+  await assert.rejects(f.submit('', { attachments: [attachment] }), {
+    code: 1, stderr: /SEND_FAILED Set publicBaseUrl to an HTTPS address to send Juhebot attachments/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
 });
 
 test('concurrent C4 replies do not interleave their segments', async t => {
@@ -203,7 +288,10 @@ test('an interrupted terminal write stops sending and recovery marks the in-flig
   await recovered.tick();
   assert.deepEqual(f.calls, ['first']);
   assert.deepEqual((await f.result(job)).segments.map(segment => segment.status), ['unknown', 'cancelled']);
-  f.advance(15_000);
+  f.advance(14_999);
+  await recovered.tick();
+  assert.deepEqual(f.calls, ['first']);
+  f.advance(1);
   await recovered.tick();
   assert.equal((await f.result(next)).segments[0].status, 'sent');
   assert.deepEqual(f.calls, ['first', 'next']);

@@ -31,6 +31,8 @@ test('the HTTPS public address follows component, Core URL and Core domain prece
   assert.equal(resolvePublicBaseUrl({ publicBaseUrl: 'https://user@example.invalid' }, coreFile), undefined);
   writeFileSync(coreFile, JSON.stringify({ domain: 'domain.example.invalid' }));
   assert.equal(resolvePublicBaseUrl({}, coreFile), 'https://domain.example.invalid');
+  writeFileSync(coreFile, JSON.stringify({ domain: 'domain.example.invalid', port: 8080 }));
+  assert.equal(resolvePublicBaseUrl({}, coreFile), undefined);
   writeFileSync(coreFile, JSON.stringify({ domain: 'domain.example.invalid', protocol: 'http' }));
   assert.equal(resolvePublicBaseUrl({}, coreFile), undefined);
 });
