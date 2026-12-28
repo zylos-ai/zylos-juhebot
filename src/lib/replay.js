@@ -6,10 +6,10 @@ import { readLines } from './journal.js';
 import { readJson, writeJson } from './outbox.js';
 
 const KEY = /^[a-z0-9-]+:[A-Za-z0-9_.:-]{1,160}$/;
-const REQUEST = /^(?:[a-f0-9]{64}|[a-f0-9-]{36})\.json$/;
+const REQUEST = /^[a-f0-9]{64}\.json$/;
 
 export async function requestReplay(state, key) {
-  if (!KEY.test(key ?? '')) throw new Error('Invalid Juhebot dispatch key');
+  if (typeof key !== 'string' || !KEY.test(key) || key.includes(':replay:')) throw new Error('Invalid Juhebot dispatch key');
   const directory = path.join(state, 'replay');
   const lock = await acquireFileLock(path.join(state, 'replay.lock'), { wait: true });
   try {
@@ -43,30 +43,36 @@ export async function requestReplay(state, key) {
   }
 }
 
-export async function enqueueReplays(state, journal, log) {
-  const directory = path.join(state, 'replay');
-  const names = await readdir(directory).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return [];
-  });
-  for (const name of names.filter(name => REQUEST.test(name)).sort()) {
-    const request = path.join(directory, name);
-    const { key, replayId = name.slice(0, -5) } = await readJson(request);
-    const disposition = log.get(key);
-    if (log.get(key + ':replay:' + replayId) || disposition?.outcome !== 'unknown') {
-      await rm(request, { force: true });
-      continue;
-    }
-    const record = await journal.readRecord(disposition.position);
-    if (!record || ![1010, 1011].includes(record.notifyType)) {
-      await rm(request, { force: true });
-      continue;
-    }
-    // Keep the request pending until the dispatcher records a disposition.
-    // If a restart re-appends it, the stable replay ID deduplicates the delivery.
-    await journal.append([record.item], {
-      guid: record.guid, notifyType: record.notifyType, replayId, replayOriginalKey: key,
-      originalReceivedAt: record.originalReceivedAt ?? record.receivedAt,
+export function createReplayEnqueuer(state) {
+  const appended = new Set();
+  return async function enqueueReplays(journal, log) {
+    const directory = path.join(state, 'replay');
+    const names = await readdir(directory).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
     });
-  }
+    for (const name of names.filter(name => REQUEST.test(name)).sort()) {
+      const request = path.join(directory, name);
+      const { key, replayId } = await readJson(request);
+      const disposition = log.get(key);
+      if (log.get(key + ':replay:' + replayId) || disposition?.outcome !== 'unknown') {
+        await rm(request, { force: true });
+        appended.delete(replayId);
+        continue;
+      }
+      if (appended.has(replayId)) continue;
+      const record = await journal.readRecord(disposition.position);
+      if (!record || ![1010, 1011].includes(record.notifyType)) {
+        await rm(request, { force: true });
+        continue;
+      }
+      // Keep the request pending until the dispatcher records a disposition.
+      // If a restart re-appends it, the stable replay ID deduplicates the delivery.
+      await journal.append([record.item], {
+        guid: record.guid, notifyType: record.notifyType, replayId, replayOriginalKey: key,
+        originalReceivedAt: record.originalReceivedAt ?? record.receivedAt,
+      });
+      appended.add(replayId);
+    }
+  };
 }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createApiClient } from '../src/lib/api-client.js';
-import { runDispatcherLoop } from '../src/service.js';
+import { runDispatcherLoop, runWithHealthPolling } from '../src/service.js';
 import { createHealth } from '../src/lib/health.js';
 
 const guid = 'fake-guid';
@@ -60,7 +60,7 @@ test('health alerts on the second failed poll, and reports message silence witho
   f.setStatus(undefined);
   await health.tick();
   assert.equal(f.notices.length, 0);
-  f.advance(300_000);
+  f.advance(60_000);
   await health.tick();
   assert.match(f.notices[0], /Two consecutive/);
   f.setStatus('2');
@@ -170,6 +170,69 @@ test('status failures count only consecutive polls and alert once per failure st
   await health.tick();
   assert.equal(f.notices.length, 1);
   assert.match(f.notices[0], /Two consecutive/);
+});
+
+test('inconclusive polls keep the last confirmed status and retry after one minute', async t => {
+  const f = await fixture(t);
+  const health = f.start();
+  const statusFile = path.join(f.directory, 'status.json');
+  await health.tick();
+  const online = await readFile(statusFile, 'utf8');
+  assert.equal(JSON.parse(online).status, 'online');
+  f.setStatus(undefined);
+  f.advance(300_000);
+  await health.tick();
+  assert.equal(await readFile(statusFile, 'utf8'), online);
+  f.advance(59_999);
+  await health.tick();
+  assert.equal(f.requests.length, 2);
+  f.advance(1);
+  f.setStatus('1');
+  await health.tick();
+  assert.equal(f.requests.length, 3);
+  assert.equal(await f.readStatus(), 'offline');
+  const offline = await readFile(statusFile, 'utf8');
+  f.advance(300_000);
+  f.setStatus(undefined);
+  await health.tick();
+  assert.equal(await readFile(statusFile, 'utf8'), offline);
+  f.advance(60_000);
+  f.setStatus('1');
+  await health.tick();
+  assert.equal(await f.readStatus(), 'offline');
+  assert.equal(f.notices.filter(message => /status reports the account offline/.test(message)).length, 1);
+});
+
+test('account polling refreshes status while the sender is blocked', async t => {
+  const f = await fixture(t);
+  const health = f.start();
+  let finishSending;
+  const sender = new Promise(resolve => { finishSending = resolve; });
+  let poll;
+  let cancelled = false;
+  const running = runWithHealthPolling(health, () => sender, {
+    schedule(tick, interval) {
+      assert.equal(interval, 10_000);
+      poll = tick;
+      return 1;
+    },
+    cancel(timer) { cancelled = timer === 1; },
+  });
+  try {
+    const first = poll();
+    assert.equal(poll(), first);
+    await first;
+    assert.equal(await f.readStatus(), 'online');
+    f.advance(300_000);
+    await poll();
+    const status = JSON.parse(await readFile(path.join(f.directory, 'status.json'), 'utf8'));
+    assert.equal(status.checkedAt, f.clock());
+    assert.equal(f.requests.length, 2);
+  } finally {
+    finishSending();
+    await running;
+  }
+  assert.equal(cancelled, true);
 });
 
 test('polling can discover an offline account and a zero silence threshold disables reminders', async t => {

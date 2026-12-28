@@ -13,7 +13,7 @@ Linux hosts use the `flock` utility from util-linux. macOS hosts use
 
 Outbound replies go through a durable queue under the component data directory.
 `send.js` checks the send permission, heartbeat and account status, then publishes
-a job in FIFO order. A single worker holds the sender lock, waits 15 to 30 seconds
-between sends, rechecks permission and account status before each segment, and
-never resends a segment whose result is unknown. Health administration is
-implemented in a subsequent change.
+a job in FIFO order. A single worker holds the sender lock, waits a configurable
+interval between sends, and rechecks permission and account status before each
+segment. It never resends a segment whose result is unknown. Account health
+polling runs independently of the sender and refreshes the last confirmed status.

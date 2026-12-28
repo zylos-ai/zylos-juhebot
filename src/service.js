@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { groupHistoryLimit } from './lib/access.js';
@@ -14,7 +15,7 @@ import { createApiClient } from './lib/api-client.js';
 import { createOutbox, writeJson } from './lib/outbox.js';
 import { queueReply } from './lib/send-policy.js';
 import { createSenderWorker, lockSender, runSenderLoop } from './lib/sender-worker.js';
-import { enqueueReplays } from './lib/replay.js';
+import { createReplayEnqueuer } from './lib/replay.js';
 import { createHealth } from './lib/health.js';
 import { createRoster } from './lib/roster.js';
 import { openMediaServer } from './lib/media-server.js';
@@ -68,8 +69,10 @@ export async function main({ port = 3497 } = {}) {
     process.once(signal, stop);
   }
 
+  const state = path.join(DATA_DIR, 'state');
   let journal;
   try {
+    await mkdir(state, { recursive: true, mode: 0o700 });
     journal = await openJournal(path.join(DATA_DIR, 'journal'));
     receive = createReceiver({
       getConfig() {
@@ -87,16 +90,15 @@ export async function main({ port = 3497 } = {}) {
 
   const outbox = createOutbox(DATA_DIR);
   const history = new Map();
-  const state = path.join(DATA_DIR, 'state');
   const call = createApiClient({ getConfig: readConfig, stateDirectory: state });
   const mediaBackend = createOpenMediaBackend({ call });
   const roster = createRoster({ call });
   const mediaDirectory = path.join(DATA_DIR, 'media');
   const getPublicUrl = () => resolvePublicBaseUrl(readConfig());
   const health = createHealth({ directory: state, getConfig: readConfig, call, notice: notifyOwner, getPublicUrl });
-  const sender = runSender({ outbox, history, call, state, mediaBackend, roster, health, getPublicUrl,
+  const sender = runWithHealthPolling(health, () => runSender({ outbox, history, call, state, mediaBackend, roster, getPublicUrl,
     stopping: () => stopping, setMediaServer: server => { mediaServer = server; },
-  }).catch(async () => {
+  })).catch(async () => {
     console.error('Juhebot stopped the sender after a worker error');
     await notifyOwner('Juhebot stopped the sender after a worker error. Check the outbox before restarting.')
       .catch(() => console.warn('Juhebot owner notice failed'));
@@ -120,7 +122,7 @@ export async function main({ port = 3497 } = {}) {
         text: '消息暂时无法处理，请稍后再试。', attachments: [],
       }),
       observeMessage: health.observeMessage,
-      enqueueReplays: (journal, log) => enqueueReplays(state, journal, log),
+      enqueueReplays: createReplayEnqueuer(state),
       handleEvent: async record => {
         const { notifyType, guid, item } = record;
         // https://weixins.apifox.cn/doc-9566473.md documents the changed room in data.chatroomUserName.
@@ -165,7 +167,27 @@ export async function runDispatcherLoop({
   }
 }
 
-async function runSender({ outbox, history, stopping, call, state, mediaBackend, roster, health, getPublicUrl, setMediaServer }) {
+export async function runWithHealthPolling(health, run, {
+  schedule = setInterval, cancel = clearInterval,
+} = {}) {
+  let pending;
+  const poll = () => {
+    pending ??= Promise.resolve().then(() => health.tick())
+      .catch(() => console.warn('Juhebot health check could not complete'))
+      .finally(() => { pending = undefined; });
+    return pending;
+  };
+  const timer = schedule(poll, 10_000);
+  try {
+    poll();
+    await run();
+  } finally {
+    cancel(timer);
+    await pending;
+  }
+}
+
+async function runSender({ outbox, history, stopping, call, state, mediaBackend, roster, getPublicUrl, setMediaServer }) {
   let media;
   let heartbeatTimer;
   let heartbeatWrite;
@@ -216,7 +238,6 @@ async function runSender({ outbox, history, stopping, call, state, mediaBackend,
         heartbeatTimer = setInterval(heartbeat, 10_000);
       }
       if (heartbeatError) throw heartbeatError;
-      await health.tick();
       if (!stopping()) await worker.tick();
     },
   });

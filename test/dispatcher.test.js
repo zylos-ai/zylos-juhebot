@@ -343,12 +343,16 @@ test('successful inbound media appends the escaped file path and the dispatcher 
   assert.match(fixture.inputs[0].content, / ---- file: \/mock\/path&amp;file\.png$/);
 });
 test('explicit replay reuses the retained inbound record and leaves already stored messages alone', async t => {
-  const { requestReplay, enqueueReplays } = await import('../src/lib/replay.js');
+  const { requestReplay, createReplayEnqueuer } = await import('../src/lib/replay.js');
   let outcome = 'unknown';
   const received = [];
+  let enqueue;
   const fixture = await setup(t, {
     deliver: async input => { received.push(input); return outcome; },
-    enqueueReplays: (journal, log) => enqueueReplays(path.join(fixture.directory, 'state'), journal, log),
+    enqueueReplays: (journal, log) => {
+      enqueue ??= createReplayEnqueuer(path.join(fixture.directory, 'state'));
+      return enqueue(journal, log);
+    },
   });
   const { journal, dispatcher } = await fixture.start();
   await fixture.append(journal, ownerMessage);
@@ -364,14 +368,53 @@ test('explicit replay reuses the retained inbound record and leaves already stor
   assert.match(received[1].content, /hello/);
   await assert.rejects(requestReplay(state, 'test:1'), /already stored in Core/);
   await assert.rejects(requestReplay(state, 'test:unrecognized'), /retained unknown outcome/);
+  await assert.rejects(requestReplay(state, 'test:1:replay:00000000-0000-0000-0000-000000000000'), /Invalid Juhebot dispatch key/);
+});
+
+test('a pending replay is appended only once and cleared after dispatch while disabled', async t => {
+  const { requestReplay, createReplayEnqueuer } = await import('../src/lib/replay.js');
+  let enqueue;
+  let failRead = false;
+  let deliveries = 0;
+  const f = await setup(t, {
+    getConfig: () => {
+      if (failRead) throw new Error('mock config read failure');
+      return f.config;
+    },
+    deliver: async () => { deliveries += 1; return 'unknown'; },
+    enqueueReplays: (journal, log) => enqueue(journal, log),
+  });
+  const state = path.join(f.directory, 'state');
+  enqueue = createReplayEnqueuer(state);
+  const { journal, dispatcher } = await f.start();
+  await f.append(journal, ownerMessage);
+  await dispatcher.run();
+  f.config.enabled = false;
+  await requestReplay(state, 'test:1');
+  failRead = true;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(dispatcher.run(), /mock config read failure/);
+  }
+  failRead = false;
+  await dispatcher.run();
+  await dispatcher.run();
+  const records = [];
+  for await (const entry of journal.readCommitted()) records.push(entry.record);
+  assert.equal(records.filter(record => record.replayId).length, 1);
+  assert.equal(deliveries, 1);
+  assert.deepEqual(await readdir(path.join(state, 'replay')), []);
 });
 
 test('replay checks the original receive time against the current owner binding', async t => {
-  const { requestReplay, enqueueReplays } = await import('../src/lib/replay.js');
+  const { requestReplay, createReplayEnqueuer } = await import('../src/lib/replay.js');
   const delivered = [];
+  let enqueue;
   const fixture = await setup(t, {
     deliver: async input => { delivered.push(input); return 'unknown'; },
-    enqueueReplays: (journal, log) => enqueueReplays(path.join(fixture.directory, 'state'), journal, log),
+    enqueueReplays: (journal, log) => {
+      enqueue ??= createReplayEnqueuer(path.join(fixture.directory, 'state'));
+      return enqueue(journal, log);
+    },
   });
   const { journal, dispatcher } = await fixture.start();
   await fixture.append(journal, ownerMessage);

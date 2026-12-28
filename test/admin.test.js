@@ -41,14 +41,27 @@ test('admin writes preserve concurrent settings and redact callback tokens', asy
   assert.ok(!stdout.includes(appSecret));
   assert.doesNotMatch(stdout, new RegExp(config.callback_token));
   assert.match(stdout, /"callback_token": "\[redacted\]"/);
-  await assert.rejects(f.run('add-account', 'second', 'fake-guid-2'));
+  await assert.rejects(f.run('add-account', 'second', 'fake-guid-2', 'fake-wxid-2'), /Only one/);
   await assert.rejects(f.run('set-send-interval', '4', '10'));
 });
 
-test('sandbox hook rejects before attempting setup', async () => {
+test('sandbox hook rejects before attempting setup', async t => {
+  const f = await fixture(t);
   await assert.rejects(exec(process.execPath, ['hooks/post-install.js'], {
-    env: { ...process.env, ZYLOS_DIR: '/zylos' }, timeout: 1000,
+    env: { ...f.env, ZYLOS_SKILL_DIR: '/zylos/component' }, timeout: 1000,
   }), { code: 1, stderr: /requires a host installation/ });
+});
+
+test('admin reports invalid JSON without including config values', async t => {
+  const f = await fixture(t);
+  await f.run('set-dm-policy', 'allowlist');
+  await writeFile(f.config, '{"app_secret": syntheticConfigValue}');
+  await assert.rejects(f.run('show'), error => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /Juhebot config\.json is not valid JSON/);
+    assert.doesNotMatch(error.stderr, /synthetic/i);
+    return true;
+  });
 });
 
 test('admin requires the account WeChat ID and rejects updates to unregistered groups', async t => {

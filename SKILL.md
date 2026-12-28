@@ -115,12 +115,14 @@ roster format is verified, group replies use plain-text delivery.
 ## Account Setup and Health
 
 Register the instance with `node src/admin.js add-account <alias> <guid> <wxid>`.
-Use `set-callback` and `test-callback`. If you do not know the owner's WeChat ID,
+Use `set-callback` and `test-callback`. Run `set-callback` again if the public
+address changes. If you do not know the owner's WeChat ID,
 register the callback, ask the owner to send a private message, then use
 `recent-senders` and `set-owner` to enable private delivery. The callback test
 checks reachability. Send a controlled WeChat message to verify end-to-end
 delivery. The health check reports offline accounts and extended callback
-silence through the owner alert channel.
+silence through the owner alert channel. Set `noEventNoticeMinutes` to control
+the silence reminder in minutes. The default is 60, and 0 disables the reminder.
 
 Use `node src/admin.js help` to list commands. `queue list` shows persisted
 delivery states, and `queue cancel <job>` requests cancellation of unsent

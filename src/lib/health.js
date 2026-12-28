@@ -126,14 +126,15 @@ export function createHealth({ directory, getConfig, call, notice, getPublicUrl,
         }
         if (time >= nextCheck) {
           const status = await probeAccount(call, guid, 'health');
-          const previous = observedStatus;
-          await saveStatus(guid, status);
-          nextCheck = time + 5 * MINUTE;
           if (status === 'unknown') {
+            nextCheck = clock() + MINUTE;
             failures += 1;
             console.warn('Juhebot account status check was inconclusive');
             if (failures === 2) await alert('Two consecutive Juhebot status checks failed.');
           } else {
+            const previous = observedStatus;
+            await saveStatus(guid, status);
+            nextCheck = time + 5 * MINUTE;
             failures = 0;
             if (status === 'offline' && previous !== 'offline') await alert('Juhebot status reports the account offline.');
           }
