@@ -20,6 +20,7 @@ export function readConfig(file = CONFIG_PATH) {
     return { ...DEFAULT_CONFIG, ...stored };
   } catch (error) {
     if (error.code === 'ENOENT') return { ...DEFAULT_CONFIG };
+    if (error instanceof SyntaxError) throw new Error('Juhebot config.json is not valid JSON');
     throw error;
   }
 }

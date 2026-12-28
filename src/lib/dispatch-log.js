@@ -82,6 +82,7 @@ export async function openDispatchLog(directory, clock = Date.now, warn = consol
   return {
     get cursor() { return cursor; },
     get pending() { return pending; },
+    get(key) { return keys.get(key); },
     has(key) {
       const recent = keys.get(key);
       return recent !== undefined && recent.time >= clock() - DAY;

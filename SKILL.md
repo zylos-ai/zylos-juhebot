@@ -90,9 +90,9 @@ account replies to that contact with 「消息暂时无法处理，请稍后再�
 
 File and image sends use the component's HTTPS media route. Set
 `publicBaseUrl` in the component configuration or configure an HTTPS public
-address in Core. When `publicBaseUrl` is unset, Juhebot uses Core's `public_url`,
-then Core's domain settings. Without an HTTPS address, attachment delivery is
-unavailable. Attachments must come from `~/zylos/workspace`, `/tmp` or a component's
+address in Core. When `publicBaseUrl` is unset, Juhebot uses Core's `public_url`.
+If neither value is configured, Juhebot uses Core's domain settings. Attachment
+delivery requires the selected address to use HTTPS. Attachments must come from `~/zylos/workspace`, `/tmp` or a component's
 `media` directory. Juhebot refuses a reply with an attachment from anywhere else.
 Disable access logging for `/juhebot/media/*` at the reverse proxy to keep
 temporary download URLs out of logs.
@@ -111,3 +111,20 @@ literal, and broadcasts such as `@all`, `@everyone`, and `@所有人` stay plain
 Duplicate names and unavailable rosters also use plain text. The provider roster
 format and mobile rendering still require real-account verification. Until the
 roster format is verified, group replies use plain-text delivery.
+
+## Account Setup and Health
+
+Register the instance with `node src/admin.js add-account <alias> <guid> <wxid>`.
+Use `set-callback` and `test-callback`. Run `set-callback` again if the public
+address changes. If you do not know the owner's WeChat ID,
+register the callback, ask the owner to send a private message, then use
+`recent-senders` and `set-owner` to enable private delivery. The callback test
+checks reachability. Send a controlled WeChat message to verify end-to-end
+delivery. The health check reports offline accounts and extended callback
+silence through the owner alert channel. Set `noEventNoticeMinutes` to control
+the silence reminder in minutes. The default is 60, and 0 disables the reminder.
+
+Use `node src/admin.js help` to list commands. `queue list` shows persisted
+delivery states, and `queue cancel <job>` requests cancellation of unsent
+segments. `replay <key>` explicitly queues a retained inbound message whose
+prior delivery outcome is unknown.

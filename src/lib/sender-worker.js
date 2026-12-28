@@ -1,19 +1,18 @@
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acquireFileLock } from './file-lock.js';
-import { MAX_INTERVAL, readJson, writeJson } from './outbox.js';
-import { canSend, jobLifetime, readAccountStatus } from './send-policy.js';
+import { readJson, writeJson } from './outbox.js';
+import { canSend, jobLifetime, readAccountStatus, sendInterval } from './send-policy.js';
 import { resolveMentions } from './at-mention.js';
 
-const MIN_INTERVAL = 15_000;
 const NOTICE_WINDOW = 600_000;
 const NOTICE_BATCH_DELAY = 30_000;
 const RETENTION_CHECK = 3_600_000;
 const GET_STATUS = '/client/get_client_status';
 
-export async function probeAccount(call, guid) {
+export async function probeAccount(call, guid, caller = 'worker') {
   try {
-    const result = await call({ caller: 'worker', endpoint: GET_STATUS, expectedGuid: guid });
+    const result = await call({ caller, endpoint: GET_STATUS, expectedGuid: guid });
     if (result === '2') return 'online';
     if (result === '0' || result === '1') return 'offline';
   } catch {
@@ -85,6 +84,7 @@ export function createSenderWorker({
   }
 
   async function eligible(job) {
+    if (await outbox.isCancelled(job)) return 'cancelled by operator';
     const config = await getConfig();
     if (config.account?.guid !== job.guid || !canSend(config, job.address)) return 'permission revoked';
     if (!job.segments.some(segment => segment.status === 'sent') &&
@@ -115,8 +115,9 @@ export function createSenderWorker({
 
     const config = await getConfig();
     if (index === 0 && now - job.createdAt >= jobLifetime(config)) return finish(job, 'expired');
+    const [min, max] = sendInterval(config);
     const timing = await readJson(timingFile);
-    if (timing && now < timing.nextAt && timing.nextAt <= now + MAX_INTERVAL) return;
+    if (timing && now < timing.nextAt && timing.nextAt <= now + max) return;
     const denied = await eligible(job);
     if (denied) return finish(job, denied);
     if (job.attachments.length && !job.uploads) {
@@ -150,9 +151,7 @@ export function createSenderWorker({
       if (afterLookup) return finish(job, afterLookup);
     }
     const time = clock();
-    await writeJson(timingFile, {
-      time, nextAt: time + MIN_INTERVAL + Math.floor(random() * (MAX_INTERVAL - MIN_INTERVAL + 1)),
-    });
+    await writeJson(timingFile, { time, nextAt: time + min + Math.floor(random() * (max - min + 1)) });
     segment.status = 'sending';
     await outbox.save(job);
     try {

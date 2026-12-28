@@ -54,7 +54,11 @@ if (fs.existsSync(configPath)) {
       console.log('No config migrations needed.');
     }
   } catch (err) {
-    console.error('Config migration failed:', err.message);
+    if (err instanceof SyntaxError) {
+      console.error('Config migration failed: config.json is not valid JSON');
+    } else {
+      console.error('Config migration failed:', err.code ?? 'unknown error');
+    }
     process.exit(1);
   }
 } else {

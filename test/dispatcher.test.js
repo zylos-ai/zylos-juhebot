@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdtemp, rm, writeFile, readdir, unlink } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile, readdir, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -341,4 +341,115 @@ test('successful inbound media appends the escaped file path and the dispatcher 
   await dispatcher.run();
   assert.deepEqual(cleanup, [time]);
   assert.match(fixture.inputs[0].content, / ---- file: \/mock\/path&amp;file\.png$/);
+});
+test('explicit replay reuses the retained inbound record and leaves already stored messages alone', async t => {
+  const { requestReplay, createReplayEnqueuer } = await import('../src/lib/replay.js');
+  let outcome = 'unknown';
+  const received = [];
+  let enqueue;
+  const fixture = await setup(t, {
+    deliver: async input => { received.push(input); return outcome; },
+    enqueueReplays: (journal, log) => {
+      enqueue ??= createReplayEnqueuer(path.join(fixture.directory, 'state'));
+      return enqueue(journal, log);
+    },
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  const state = path.join(fixture.directory, 'state');
+  await requestReplay(state, 'test:1');
+  await assert.rejects(requestReplay(state, 'test:1'), /already pending/);
+  outcome = 'stored';
+  await dispatcher.run();
+  await dispatcher.run();
+  assert.equal(received.length, 2);
+  assert.equal(received[0].endpoint, received[1].endpoint);
+  assert.match(received[1].content, /hello/);
+  await assert.rejects(requestReplay(state, 'test:1'), /already stored in Core/);
+  await assert.rejects(requestReplay(state, 'test:unrecognized'), /retained unknown outcome/);
+  await assert.rejects(requestReplay(state, 'test:1:replay:00000000-0000-0000-0000-000000000000'), /Invalid Juhebot dispatch key/);
+});
+
+test('a pending replay is appended only once and cleared after dispatch while disabled', async t => {
+  const { requestReplay, createReplayEnqueuer } = await import('../src/lib/replay.js');
+  let enqueue;
+  let failRead = false;
+  let deliveries = 0;
+  const f = await setup(t, {
+    getConfig: () => {
+      if (failRead) throw new Error('mock config read failure');
+      return f.config;
+    },
+    deliver: async () => { deliveries += 1; return 'unknown'; },
+    enqueueReplays: (journal, log) => enqueue(journal, log),
+  });
+  const state = path.join(f.directory, 'state');
+  enqueue = createReplayEnqueuer(state);
+  const { journal, dispatcher } = await f.start();
+  await f.append(journal, ownerMessage);
+  await dispatcher.run();
+  f.config.enabled = false;
+  await requestReplay(state, 'test:1');
+  failRead = true;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(dispatcher.run(), /mock config read failure/);
+  }
+  failRead = false;
+  await dispatcher.run();
+  await dispatcher.run();
+  const records = [];
+  for await (const entry of journal.readCommitted()) records.push(entry.record);
+  assert.equal(records.filter(record => record.replayId).length, 1);
+  assert.equal(deliveries, 1);
+  assert.deepEqual(await readdir(path.join(state, 'replay')), []);
+});
+
+test('replay checks the original receive time against the current owner binding', async t => {
+  const { requestReplay, createReplayEnqueuer } = await import('../src/lib/replay.js');
+  const delivered = [];
+  let enqueue;
+  const fixture = await setup(t, {
+    deliver: async input => { delivered.push(input); return 'unknown'; },
+    enqueueReplays: (journal, log) => {
+      enqueue ??= createReplayEnqueuer(path.join(fixture.directory, 'state'));
+      return enqueue(journal, log);
+    },
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  fixture.config.owner.bound_at = new Date(time + 1000).toISOString();
+  fixture.advance(2000);
+  const state = path.join(fixture.directory, 'state');
+  await requestReplay(state, 'test:1');
+  await dispatcher.run();
+  assert.equal(delivered.length, 1);
+  const log = (await readFile(path.join(state, 'dispatch.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(log.at(-1).reason, 'denied');
+});
+
+test('dispatching a message callback refreshes the health silence timer', async t => {
+  const { createHealth } = await import('../src/lib/health.js');
+  let now = time;
+  const notices = [];
+  const fixture = await setup(t, { observeMessage: record => health.observeMessage(record) });
+  const health = createHealth({
+    directory: path.join(fixture.directory, 'state'), clock: () => now,
+    getConfig: () => fixture.config, call: async () => '2',
+    notice: async message => { notices.push(message); },
+  });
+  const { journal, dispatcher } = await fixture.start();
+  await health.tick();
+  now += 30 * 60_000;
+  fixture.advance(30 * 60_000);
+  await fixture.append(journal, ownerMessage);
+  await dispatcher.run();
+  now += 30 * 60_000;
+  await health.tick();
+  assert.deepEqual(notices, []);
+  now += 30 * 60_000;
+  await health.tick();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /no message callbacks for 60 minutes/);
 });

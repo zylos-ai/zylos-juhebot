@@ -753,3 +753,52 @@ test('the sender uses per-segment mention lists and falls back to plain text on 
     ['/msg/send_room_at', ['fake-one']], ['/msg/send_room_at', ['fake-two']], ['/msg/send_text', undefined],
   ]);
 });
+
+test('operator cancellation stops unsent segments and lists archived cancellation and unknown results', async t => {
+  const f = await fixture(t);
+  const cancelled = await f.enqueue();
+  const uncertain = await f.enqueue(['uncertain']);
+  const worker = f.worker({ call: async request => {
+    f.calls.push(request.data.content);
+    if (request.data.content === 'uncertain') throw new Error('mock interrupted response');
+  } });
+  await worker.tick();
+  await f.outbox.cancel(cancelled.id);
+  f.advance(15_000);
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual(f.calls, ['first', 'uncertain']);
+  const results = await f.outbox.list();
+  assert.deepEqual(results.map(job => [job.id, job.reason, job.segments]), [
+    [cancelled.id, 'cancelled by operator', ['sent', 'cancelled']],
+    [uncertain.id, 'delivery result unknown', ['unknown']],
+  ]);
+});
+
+test('configured send intervals control the worker and the admission estimate', async t => {
+  const f = await fixture(t);
+  f.config.sendInterval = { minSeconds: 45, maxSeconds: 70 };
+  f.config.jobTtlMinutes = 1;
+  await writeFile(path.join(f.directory, 'config.json'), JSON.stringify(f.config));
+  await assert.rejects(f.submit('will expire before sending'), /Estimated queue wait/);
+  assert.equal(await f.outbox.next(), undefined);
+
+  f.config.jobTtlMinutes = 30;
+  await f.enqueue();
+  const worker = f.worker();
+  await worker.tick();
+  f.advance(44_999);
+  await worker.tick();
+  assert.deepEqual(f.calls, ['first']);
+  f.advance(1);
+  await worker.tick();
+  assert.deepEqual(f.calls, ['first', 'second']);
+});
+
+test('a disabled group policy blocks sending to a registered group with send enabled', async t => {
+  const f = await fixture(t);
+  f.config.groupPolicy = 'disabled';
+  await writeFile(path.join(f.directory, 'config.json'), JSON.stringify(f.config));
+  await assert.rejects(f.submit('blocked', { endpoint: room }), /permission denied/);
+  assert.equal(await f.outbox.next(), undefined);
+});
