@@ -3,7 +3,7 @@
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR, readConfig } from '../src/lib/config.js';
-import { MEDIA_LINE, authorizeAttachments, readOutbound, readProcessStdin, withinDirectories } from '../src/lib/outbound.js';
+import { authorizeAttachments, readOutbound, readProcessStdin, withinDirectories } from '../src/lib/outbound.js';
 import { createOutbox } from '../src/lib/outbox.js';
 import { queueReply } from '../src/lib/send-policy.js';
 
@@ -41,8 +41,8 @@ try {
   let raw;
   const argv = process.argv.slice(2);
   const request = readOutbound(argv, () => { raw = readProcessStdin(); return raw; });
-  if (argv.length && MEDIA_LINE.test(request.text)) {
-    throw new Error('Attachments require a stdin delivery packet');
+  if (request.attachments.length === 0 && request.text.trimStart().startsWith('[MEDIA:')) {
+    throw new Error('Use c4-send --attach to send files');
   }
   if (process.env.ZYLOS_SYSTEM_SEND === '1') {
     const c4Id = raw ? JSON.parse(raw).c4_id : null;

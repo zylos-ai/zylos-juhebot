@@ -88,10 +88,34 @@ test('C4 delivery suppresses system notices in group and DM and drops SKIP attac
   assert.equal(await f.outbox.next(), undefined);
 });
 
+test('C4 delivery rejects a recipient addressed through a different account alias', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submit('reply', { endpoint: 'other|to:fake-recipient' }), {
+    code: 1, stderr: /SEND_FAILED .*permission denied/i,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
 test('legacy argv media markers are rejected before queuing the local path', async t => {
   const f = await fixture(t);
   await assert.rejects(f.submitLegacy('[MEDIA:image]/tmp/x.png'), {
-    code: 1, stderr: /SEND_FAILED Attachments require a stdin delivery packet/,
+    code: 1, stderr: /SEND_FAILED Use c4-send --attach to send files/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
+test('C4 stdin delivery rejects a media marker without attachments before queuing the local path', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submit('[MEDIA:image]/tmp/x.png'), {
+    code: 1, stderr: /SEND_FAILED Use c4-send --attach to send files/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
+test('C4 stdin delivery rejects a MIME-type media marker without attachments', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submit(' [MEDIA:image/png]/tmp/x.png\ncaption'), {
+    code: 1, stderr: /SEND_FAILED Use c4-send --attach to send files/,
   });
   assert.equal(await f.outbox.next(), undefined);
 });
@@ -203,7 +227,10 @@ test('an interrupted terminal write stops sending and recovery marks the in-flig
   await recovered.tick();
   assert.deepEqual(f.calls, ['first']);
   assert.deepEqual((await f.result(job)).segments.map(segment => segment.status), ['unknown', 'cancelled']);
-  f.advance(15_000);
+  f.advance(14_999);
+  await recovered.tick();
+  assert.deepEqual(f.calls, ['first']);
+  f.advance(1);
   await recovered.tick();
   assert.equal((await f.result(next)).segments[0].status, 'sent');
   assert.deepEqual(f.calls, ['first', 'next']);
