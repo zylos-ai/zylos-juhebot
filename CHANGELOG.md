@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add authenticated Juhebot callbacks, a durable event journal, and an API client.
 - Dispatch authorized inbound messages with durable disposition records, group history, and explicit owner binding.
 
+### Fixed
+
+- Reject standalone legacy media markers without an attachment so recipients do
+  not receive local file paths. Use `c4-send --attach` to send files.
+
 ### Changed
 - Classify Juhebot API failures by delivery outcome, lock the persistent rate limiter on Linux and macOS, and require callback tokens of at least 32 URL-safe characters.
 - Explicit test-file matching, helpers under `test/helpers/`, and development rules for test naming and discovery.
