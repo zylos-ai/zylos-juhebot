@@ -2,7 +2,7 @@
 
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { DATA_DIR, readConfig } from '../src/lib/config.js';
+import { DATA_DIR, readConfig, resolvePublicBaseUrl } from '../src/lib/config.js';
 import { authorizeAttachments, readOutbound, readProcessStdin, withinDirectories } from '../src/lib/outbound.js';
 import { createOutbox } from '../src/lib/outbox.js';
 import { queueReply } from '../src/lib/send-policy.js';
@@ -52,8 +52,12 @@ try {
       endpoint: request.endpoint, c4Id, length: request.text.length, preview,
     }));
   } else if (request.text !== '[SKIP]') {
+    const config = readConfig();
+    if (request.attachments.length && !resolvePublicBaseUrl(config)) {
+      throw new Error('Set publicBaseUrl to an HTTPS address to send Juhebot attachments');
+    }
     const attachments = await authorizeFiles(request.attachments);
-    await queueReply({ ...request, attachments, directory: DATA_DIR, config: readConfig(), outbox: createOutbox(DATA_DIR) });
+    await queueReply({ ...request, attachments, directory: DATA_DIR, config, outbox: createOutbox(DATA_DIR) });
   }
 } catch (error) {
   console.error('SEND_FAILED ' + error.message);

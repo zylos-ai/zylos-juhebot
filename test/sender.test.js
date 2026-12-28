@@ -17,7 +17,7 @@ const room = 'test|room:123@chatroom';
 const guid = 'fake-guid';
 const sender = new URL('../scripts/send.js', import.meta.url).pathname;
 
-async function fixture(t) {
+async function fixture(t, { publicBaseUrl = 'https://media.example.invalid' } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'juhebot-sender-'));
   t.after(() => rm(root, { force: true, recursive: true }));
   const directory = path.join(root, 'components', 'juhebot');
@@ -27,7 +27,7 @@ async function fixture(t) {
   const clock = () => now;
   const config = {
     enabled: true, account: { alias: 'test', guid }, dmPolicy: 'allowlist',
-    dmAllowFrom: ['fake-recipient'], groups: { '123@chatroom': { send: true } },
+    dmAllowFrom: ['fake-recipient'], groups: { '123@chatroom': { send: true } }, publicBaseUrl,
   };
   await writeFile(path.join(directory, 'config.json'), JSON.stringify(config));
   await writeFile(path.join(state, 'heartbeat.json'), JSON.stringify({ time: now }));
@@ -70,11 +70,20 @@ async function fixture(t) {
       return exec(process.execPath, [sender, endpoint, content], { env, timeout: 2500 });
     },
     async attachment() {
-      const file = path.join(root, 'file.txt');
+      const workspace = path.join(root, 'workspace');
+      await mkdir(workspace, { recursive: true });
+      const file = path.join(workspace, 'file.txt');
       await writeFile(file, 'fake attachment');
       return { kind: 'file', name: 'file.txt', path: file };
     },
   };
+}
+
+async function restrictedAttachmentDirectory(t) {
+  const tempBase = process.platform === 'linux' ? '/dev/shm' : '/var/tmp';
+  const directory = await mkdtemp(path.join(tempBase, 'juhebot-attachment-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
 }
 
 test('C4 delivery suppresses system notices in group and DM and drops SKIP attachments', async t => {
@@ -137,8 +146,7 @@ test('C4 attachment-only delivery stages a durable copy and cleans up a rejected
 
 test('a packet with an attachment resolving outside publishable directories is rejected in full', async t => {
   const f = await fixture(t);
-  const outside = await mkdtemp(path.join(os.homedir(), '.juhebot-attachment-test-'));
-  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outside = await restrictedAttachmentDirectory(t);
   const restricted = path.join(outside, 'restricted.txt');
   await writeFile(restricted, 'synthetic restricted file');
   const attachment = await f.attachment();
@@ -152,6 +160,28 @@ test('a packet with an attachment resolving outside publishable directories is r
   assert.equal(await f.outbox.next(), undefined);
   assert.equal(uploads, 0);
   assert.deepEqual(f.calls, []);
+});
+
+test('C4 delivery excludes symlinked component media directories from the attachment allowlist', async t => {
+  const f = await fixture(t);
+  const restricted = await restrictedAttachmentDirectory(t);
+  const file = path.join(restricted, 'file.txt');
+  await writeFile(file, 'synthetic attachment');
+  const media = path.join(f.directory, 'media');
+  await symlink(restricted, media, 'dir');
+  await assert.rejects(f.submit('', { attachments: [{ kind: 'file', name: 'file.txt', path: path.join(media, 'file.txt') }] }), {
+    code: 1, stderr: /SEND_FAILED .*not allowed by this component/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
+test('C4 delivery rejects attachments before queuing when the public address is missing', async t => {
+  const f = await fixture(t, { publicBaseUrl: null });
+  const attachment = await f.attachment();
+  await assert.rejects(f.submit('', { attachments: [attachment] }), {
+    code: 1, stderr: /SEND_FAILED Set publicBaseUrl to an HTTPS address to send Juhebot attachments/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
 });
 
 test('concurrent C4 replies do not interleave their segments', async t => {
