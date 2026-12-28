@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, stat, truncate, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -65,6 +65,10 @@ async function fixture(t) {
       child.child.stdin.end(JSON.stringify(packet));
       return child;
     },
+    submitLegacy(content) {
+      const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0' };
+      return exec(process.execPath, [sender, endpoint, content], { env, timeout: 2500 });
+    },
     async attachment() {
       const file = path.join(root, 'file.txt');
       await writeFile(file, 'fake attachment');
@@ -84,11 +88,22 @@ test('C4 delivery suppresses system notices in group and DM and drops SKIP attac
   assert.equal(await f.outbox.next(), undefined);
 });
 
+test('legacy argv media markers are rejected before queuing the local path', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submitLegacy('[MEDIA:image]/tmp/x.png'), {
+    code: 1, stderr: /SEND_FAILED Attachments require a stdin delivery packet/,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
 test('C4 attachment-only delivery stages a durable copy and cleans up a rejected job', async t => {
   const f = await fixture(t);
   const attachment = await f.attachment();
-  await assert.rejects(f.submit('', { attachments: [attachment, { ...attachment, path: '/nonexistent-test-path/missing' }] }));
+  const emptyPath = path.join(path.dirname(attachment.path), 'empty.txt');
+  await writeFile(emptyPath, '');
+  await assert.rejects(f.submit('', { attachments: [attachment, { ...attachment, path: emptyPath }] }));
   assert.equal(await f.outbox.next(), undefined);
+  assert.deepEqual(await readdir(path.join(f.directory, 'outbox')), []);
   await f.submit('', { attachments: [attachment] });
   const job = await f.outbox.next();
   await writeFile(attachment.path, 'replacement');
@@ -96,7 +111,26 @@ test('C4 attachment-only delivery stages a durable copy and cleans up a rejected
   assert.equal(job.segments.length, 1);
 });
 
-test('concurrent C4 replies are queued in publication order and their segments do not interleave', async t => {
+test('a packet with an attachment resolving outside publishable directories is rejected in full', async t => {
+  const f = await fixture(t);
+  const outside = await mkdtemp(path.join(os.homedir(), '.juhebot-attachment-test-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const restricted = path.join(outside, 'restricted.txt');
+  await writeFile(restricted, 'synthetic restricted file');
+  const attachment = await f.attachment();
+  const link = path.join(path.dirname(attachment.path), 'outside-link');
+  await symlink(restricted, link);
+  await assert.rejects(f.submit('whole job', {
+    attachments: [attachment, { ...attachment, path: link }],
+  }), /not allowed by this component/);
+  let uploads = 0;
+  await f.worker({ upload: async () => { uploads += 1; } }).tick();
+  assert.equal(await f.outbox.next(), undefined);
+  assert.equal(uploads, 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test('concurrent C4 replies do not interleave their segments', async t => {
   const f = await fixture(t);
   await Promise.all([f.submit('# One\n' + 'a'.repeat(500)), f.submit('Two\n' + 'b'.repeat(500))]);
   const first = await f.outbox.next();
@@ -107,6 +141,21 @@ test('concurrent C4 replies are queued in publication order and their segments d
   }
   assert.equal(f.calls.length, 4);
   assert.deepEqual(f.calls.slice(0, 2), first.segments.map(segment => segment.text));
+});
+
+test('the worker delivers jobs in their enqueue order even when creation times match', async t => {
+  const f = await fixture(t);
+  const messages = ['first', 'second', 'third', 'fourth', 'fifth'];
+  const ids = [];
+  for (const message of messages) ids.push((await f.enqueue([message])).id);
+  const worker = f.worker();
+  for (const message of messages) {
+    await worker.tick();
+    assert.equal(f.calls.at(-1), message);
+    f.advance(15_000);
+  }
+  assert.deepEqual(f.calls, messages);
+  assert.equal(new Set(ids.map(id => id.split('-')[0])).size, messages.length);
 });
 
 test('a second worker cannot obtain the sender lock until the first releases it', async t => {
@@ -208,7 +257,7 @@ test('queue admission enforces both the estimated wait and the job count', async
   await assert.rejects(f.enqueue(['overflow']), /queue is full/);
 });
 
-test('only unsent replies expire and subsequent expirations are summarized after the notice window', async t => {
+test('only unsent replies expire and expirations are summarized', async t => {
   const f = await fixture(t);
   f.config.jobTtlMinutes = 1;
   const started = await f.enqueue();
@@ -321,21 +370,27 @@ test('sender retries the lock and a transient queue read error and throttles sus
   const alertTimes = [];
   let released = false;
   let now = 0;
+  let sleeps = 0;
+  const sleepLimit = 100;
   await f.enqueue(['recovered']);
   const worker = f.worker();
   await runSenderLoop({
     acquire: async () => ++attempts === 1 ? null : { close: async () => { released = true; } },
-    stopping: () => cycles === 10,
+    stopping: () => cycles === 10 || sleeps >= sleepLimit,
     async tick() {
       cycles += 1;
       if (cycles === 2) return worker.tick();
       throw new Error('mock transient or persistent storage failure');
     },
     clock: () => now,
-    sleep: async () => { now += 60_000; },
+    sleep: async () => {
+      sleeps += 1;
+      now += 60_000;
+    },
     warn() {},
     notice: async () => { alertTimes.push(now); },
   });
+  assert.ok(sleeps < sleepLimit, 'Sender loop exceeded its test sleep limit');
   assert.equal(attempts, 2);
   assert.deepEqual(f.calls, ['recovered']);
   assert.deepEqual(alertTimes, [480_000]);
@@ -355,6 +410,22 @@ test('idle ticks acquire no queue locks and skip archived job files', async t =>
   assert.equal(locks, 0);
 });
 
+test('a failed outbox cleanup does not stop queued replies or retry on the next tick', async t => {
+  const f = await fixture(t);
+  const job = await f.enqueue(['queued']);
+  let cleanupAttempts = 0;
+  const outbox = { ...f.outbox, prune: async () => {
+    cleanupAttempts += 1;
+    throw Object.assign(new Error('mock cleanup failure'), { code: 'EACCES' });
+  } };
+  const worker = f.worker({ outbox });
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual(f.calls, ['queued']);
+  assert.equal((await f.result(job)).reason, 'sent');
+  assert.equal(cleanupAttempts, 1);
+});
+
 test('an offline queue aggregates whole-job cancellations by reason', async t => {
   const f = await fixture(t);
   const worker = f.worker();
@@ -367,10 +438,15 @@ test('an offline queue aggregates whole-job cancellations by reason', async t =>
   assert.match(f.notices[0], /cancelled 3 queued replies \(account offline or unconfirmed\)/);
   assert.equal(f.notices[0].match(/fake-recipient at /g).length, 3);
   for (const job of jobs) assert.equal((await f.result(job)).segments[0].status, 'cancelled');
-  await f.enqueue(['again']);
+  f.config.dmAllowFrom.push('fake-recipient-again');
+  await f.enqueue(['again'], 'test|to:fake-recipient-again');
   await worker.tick();
   await worker.tick();
   assert.equal(f.notices.length, 1);
+  f.advance(600_000);
+  await worker.tick();
+  assert.equal(f.notices.length, 2);
+  assert.match(f.notices[1], /cancelled 1 queued replies \(account offline or unconfirmed\): fake-recipient-again at /);
 });
 
 test('stale worker status is refreshed before allowing a send', async t => {
@@ -398,15 +474,20 @@ test('outgoing history includes only confirmed group text', async t => {
   const f = await fixture(t);
   await f.enqueue(['private']);
   await f.enqueue(['public'], room, [await f.attachment()]);
+  const rejected = await f.enqueue(['rejected'], room);
   const history = [];
   const worker = f.worker({
+    call: async ({ data }) => {
+      if (data.content === 'rejected') throw Object.assign(new Error('mock refusal'), { outcome: 'rejected' });
+    },
     upload: async () => 'fake-id', sendAttachment: async () => {},
     recordOutgoing: (target, text) => history.push({ target, text }),
   });
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 4; index += 1) {
     await worker.tick();
     f.advance(15_000);
   }
+  assert.equal((await f.result(rejected)).segments[0].status, 'failed');
   assert.deepEqual(history, [{ target: '123@chatroom', text: 'public' }]);
 });
 
@@ -496,19 +577,25 @@ test('admission counts existing segments and rejects empty or oversized attachme
 
 test('a recovery success clears the sustained-failure clock', async () => {
   let now = 0;
+  let sleeps = 0;
+  const sleepLimit = 100;
   const ticks = [false, true, false];
   const notices = [];
   await runSenderLoop({
     acquire: async () => ({ close: async () => {} }),
-    stopping: () => ticks.length === 0,
+    stopping: () => ticks.length === 0 || sleeps >= sleepLimit,
     clock: () => now,
-    sleep: async () => { now += 360_000; },
+    sleep: async () => {
+      sleeps += 1;
+      now += 360_000;
+    },
     warn() {},
     notice: async message => { notices.push(message); },
     async tick() {
       if (!ticks.shift()) throw new Error('mock transient failure');
     },
   });
+  assert.ok(sleeps < sleepLimit, 'Sender loop exceeded its test sleep limit');
   assert.deepEqual(notices, []);
 });
 

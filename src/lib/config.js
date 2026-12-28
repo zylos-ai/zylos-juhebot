@@ -23,3 +23,23 @@ export function readConfig(file = CONFIG_PATH) {
     throw error;
   }
 }
+
+export function resolvePublicBaseUrl(config, coreFile = path.join(zylosDir, '.zylos', 'config.json')) {
+  let candidate = config.publicBaseUrl;
+  if (candidate == null) {
+    try {
+      const core = JSON.parse(fs.readFileSync(coreFile, 'utf8'));
+      candidate = core.public_url;
+      if (candidate == null && typeof core.domain === 'string' &&
+          /^[a-z0-9.-]+$/i.test(core.domain)) {
+        const protocol = core.port == null ? core.protocol ?? 'https' : 'http';
+        candidate = protocol + '://' + core.domain;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof candidate !== 'string' || !/^https:\/\/[^/\s?#\\]+\/?$/i.test(candidate)) return undefined;
+  const url = URL.canParse(candidate) ? new URL(candidate) : null;
+  if (url && !url.username && !url.password) return url.origin;
+}

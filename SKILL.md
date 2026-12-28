@@ -83,15 +83,19 @@ Keep WeChat replies brief. The sender converts Markdown to plain text and
 queues segments of up to 500 characters. A successful submission confirms that
 the reply is queued. The worker rechecks sending permission and account status
 before each segment. Delivery failures are reported to the configured owner
-alert destination.
+alert destination. When Core cannot accept a private message, the connected
+account replies to that contact with 「消息暂时无法处理，请稍后再试。」.
 
 ## Sending Files
 
 File and image sends use the component's HTTPS media route. Set
-`media.publicBaseUrl` when the deployment does not provide
-`AGENT_PUBLIC_BASE_URL`. Disable access logging for `/juhebot/media/*` at the
-reverse proxy to keep temporary download URLs out of logs.
+`publicBaseUrl` in the component configuration or configure an HTTPS public
+address in Core. Juhebot uses Core's `public_url` first, then its domain settings
+when `public_url` is unset. Without an HTTPS address, attachment delivery is
+unavailable. Disable access logging for `/juhebot/media/*` at the reverse proxy
+to keep temporary download URLs out of logs.
 
 The CDN media flows need real-account validation. Inbound images and files
 currently display a download-failed placeholder while the provider response
-format is being verified.
+format is being verified. Group images appear in conversation history as
+`[Image]` placeholders.

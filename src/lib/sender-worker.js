@@ -96,9 +96,13 @@ export function createSenderWorker({
   async function tick() {
     const now = clock();
     if (now >= nextCleanup) {
-      const days = (await getConfig()).outboxResultRetentionDays;
-      await outbox.prune(Number.isSafeInteger(days) && days > 0 ? days : 7);
       nextCleanup = now + RETENTION_CHECK;
+      try {
+        const days = (await getConfig()).outboxResultRetentionDays;
+        await outbox.prune(Number.isSafeInteger(days) && days > 0 ? days : 7);
+      } catch (error) {
+        console.warn('Juhebot outbox cleanup failed', error.code ?? '');
+      }
     }
     const job = await outbox.next();
     await flushCancellations(!job);
@@ -111,7 +115,7 @@ export function createSenderWorker({
     const config = await getConfig();
     if (index === 0 && now - job.createdAt >= jobLifetime(config)) return finish(job, 'expired');
     const timing = await readJson(timingFile);
-    if (timing && now < timing.nextAt) return;
+    if (timing && now < timing.nextAt && timing.nextAt <= now + MAX_INTERVAL) return;
     const denied = await eligible(job);
     if (denied) return finish(job, denied);
     if (job.attachments.length && !job.uploads) {
