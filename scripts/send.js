@@ -1,9 +1,41 @@
 #!/usr/bin/env node
 
-import { DATA_DIR, readConfig } from '../src/lib/config.js';
-import { readOutbound, readProcessStdin } from '../src/lib/outbound.js';
+import { lstat, readdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { DATA_DIR, readConfig, resolvePublicBaseUrl } from '../src/lib/config.js';
+import { authorizeAttachments, readOutbound, readProcessStdin, withinDirectories } from '../src/lib/outbound.js';
 import { createOutbox } from '../src/lib/outbox.js';
 import { queueReply } from '../src/lib/send-policy.js';
+
+async function attachmentDirectories() {
+  const components = path.dirname(DATA_DIR);
+  const directories = [path.join(components, '..', 'workspace'), '/tmp', '/zylos/data/.c4-outbound'];
+  const entries = await readdir(components, { withFileTypes: true }).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  for (const entry of entries.filter(entry => entry.isDirectory())) {
+    const media = path.join(components, entry.name, 'media');
+    const info = await lstat(media).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (info?.isDirectory()) directories.push(media);
+  }
+  return directories;
+}
+
+async function authorizeFiles(attachments) {
+  if (!attachments.length) return attachments;
+  const allowAttachment = withinDirectories(await attachmentDirectories());
+  const files = [];
+  for (const attachment of attachments) {
+    const resolved = await realpath(attachment.path).catch(() => null);
+    const file = resolved ? { ...attachment, path: resolved } : attachment;
+    await authorizeAttachments([file], allowAttachment);
+    files.push(file);
+  }
+  return files;
+}
 
 try {
   let raw;
@@ -20,7 +52,12 @@ try {
       endpoint: request.endpoint, c4Id, length: request.text.length, preview,
     }));
   } else if (request.text !== '[SKIP]') {
-    await queueReply({ ...request, directory: DATA_DIR, config: readConfig(), outbox: createOutbox(DATA_DIR) });
+    const config = readConfig();
+    if (request.attachments.length && !resolvePublicBaseUrl(config)) {
+      throw new Error('Set publicBaseUrl to an HTTPS address to send Juhebot attachments');
+    }
+    const attachments = await authorizeFiles(request.attachments);
+    await queueReply({ ...request, attachments, directory: DATA_DIR, config, outbox: createOutbox(DATA_DIR) });
   }
 } catch (error) {
   console.error('SEND_FAILED ' + error.message);

@@ -21,6 +21,7 @@ lifecycle:
     - state/
     - journal/
     - outbox/
+    - media/
 
 http_routes:
   - path: /juhebot/webhook/*
@@ -69,7 +70,7 @@ provider hostname is confirmed.
 
 The component journals authenticated callbacks and dispatches allowed inbound
 messages. Group messages wake an agent only when they mention or quote the
-connected account. Text replies are queued for delivery. The media endpoint is pending.
+connected account. Text replies are queued for delivery.
 
 Set the owner before accepting private messages. Use
 `node src/admin.js recent-senders` to find a WeChat ID and
@@ -87,4 +88,16 @@ account replies to that contact with 「消息暂时无法处理，请稍后再�
 
 ## Sending Files
 
-File and image delivery are currently unavailable.
+File and image sends use the component's HTTPS media route. Set
+`publicBaseUrl` in the component configuration or configure an HTTPS public
+address in Core. When `publicBaseUrl` is unset, Juhebot uses Core's `public_url`,
+then Core's domain settings. Without an HTTPS address, attachment delivery is
+unavailable. Attachments must come from `~/zylos/workspace`, `/tmp` or a component's
+`media` directory. Juhebot refuses a reply with an attachment from anywhere else.
+Disable access logging for `/juhebot/media/*` at the reverse proxy to keep
+temporary download URLs out of logs.
+
+The CDN media flows need real-account validation. Inbound images and files
+currently display a download-failed placeholder while the provider response
+format is being verified. Group images appear in conversation history as
+`[Image]` placeholders.

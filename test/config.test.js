@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,24 @@ test('config resolves the data directory from ZYLOS_DIR, falling back to HOME/zy
   delete process.env.ZYLOS_DIR;
   const host = await import('../src/lib/config.js?home');
   assert.equal(path.dirname(host.DATA_DIR), path.join(fixture.home, 'zylos', 'components'));
+});
+
+test('the HTTPS public address follows component, Core URL and Core domain precedence', async t => {
+  const { zylosDir } = c4Fixture(t);
+  const { resolvePublicBaseUrl } = await import('../src/lib/config.js');
+  const coreFile = path.join(zylosDir, 'core-config.json');
+  assert.equal(resolvePublicBaseUrl({}, coreFile), undefined);
+  writeFileSync(coreFile, JSON.stringify({ public_url: 'https://core.example.invalid/', domain: 'domain.example.invalid' }));
+  assert.equal(resolvePublicBaseUrl({ publicBaseUrl: 'https://component.example.invalid' }, coreFile), 'https://component.example.invalid');
+  assert.equal(resolvePublicBaseUrl({}, coreFile), 'https://core.example.invalid');
+  assert.equal(resolvePublicBaseUrl({ publicBaseUrl: 'http://component.example.invalid' }, coreFile), undefined);
+  assert.equal(resolvePublicBaseUrl({ publicBaseUrl: 'https://user@example.invalid' }, coreFile), undefined);
+  writeFileSync(coreFile, JSON.stringify({ domain: 'domain.example.invalid' }));
+  assert.equal(resolvePublicBaseUrl({}, coreFile), 'https://domain.example.invalid');
+  writeFileSync(coreFile, JSON.stringify({ domain: 'domain.example.invalid', port: 8080 }));
+  assert.equal(resolvePublicBaseUrl({}, coreFile), undefined);
+  writeFileSync(coreFile, JSON.stringify({ domain: 'domain.example.invalid', protocol: 'http' }));
+  assert.equal(resolvePublicBaseUrl({}, coreFile), undefined);
 });
 
 test('configure rejects short callback tokens and accepts the 32-character boundary', t => {
