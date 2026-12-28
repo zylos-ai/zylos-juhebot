@@ -32,19 +32,29 @@ export async function readAccountStatus(directory, guid, now) {
 export function splitText(markdown) {
   let text = '';
   const literalMentions = [];
-  const blocks = markdown.split(/(\x60\x60\x60[^\n]*\n[\s\S]*?\x60\x60\x60|\x60[^\x60\n]+\x60)/g);
+  const blocks = markdown.split(/(\x60\x60\x60[^\n]*\n[\s\S]*?\x60\x60\x60)/g);
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index];
     if (index % 2) {
-      const code = block.startsWith('\x60\x60\x60')
-        ? block.replace(/^\x60\x60\x60[^\n]*\n|\x60\x60\x60$/g, '') : block.slice(1, -1);
+      const code = block.replace(/^\x60\x60\x60[^\n]*\n|\x60\x60\x60$/g, '');
       for (const match of code.matchAll(/@/g)) literalMentions.push(text.length + match.index);
       text += code;
     } else {
-      text += block.replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\*\*|__|\x60/g, '')
+      const plain = block.replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\*\*|__|\x60/g, '')
         .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2');
+      if (plain.includes('@')) {
+        // These Markdown replacements preserve the order and count of @ signs.
+        const inCode = block.split(/(\x60[^\x60\n]+\x60)/g).flatMap((part, index) =>
+          Array.from(part.matchAll(/@/g), () => index % 2 === 1));
+        let mention = 0;
+        for (const match of plain.matchAll(/@/g)) {
+          if (inCode[mention++]) literalMentions.push(text.length + match.index);
+        }
+      }
+      text += plain;
     }
   }
+  text = text.trimEnd();
   const segments = [];
   let start = text.length - text.trimStart().length;
   while (start < text.length) {

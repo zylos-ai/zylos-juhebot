@@ -7,9 +7,9 @@ import { rosterMembers } from './fixtures/roster.js';
 
 test('explicit mentions use the longest exact unambiguous name outside code, email and paths', () => {
   const [segment] = splitText('@ALICE SMITH @Alice. @SAM @Self @所有人 @everyone ' +
-    'word@Alice path/@Alice `@Alice Smith`\n```js\n@Alice Smith\n```');
+    'word@Alice path/@Alice `@Alice Smith`');
   assert.deepEqual(resolveMentions(segment, rosterMembers, 'fake-self'), ['fake-alice-smith', 'fake-alice']);
-  const [rejected] = splitText('@SAM @Self @所有人 @everyone word@Alice path/@Alice `@Alice Smith`');
+  const [rejected] = splitText('@SAM @Self @所有人 @everyone word@Alice path/@Alice `@Alice Smith`\n```js\n@Alice Smith\n```');
   assert.deepEqual(resolveMentions(rejected, rosterMembers, 'fake-self'), []);
 });
 

@@ -105,7 +105,7 @@ format is being verified. Group images appear in conversation history as
 ## Group Mentions
 
 In group replies, type `@` followed by the member's full group display name
-or nickname and then a space or punctuation. For example, `@Alice, please check`
+or nickname and then a space, a comma or the end of the line. For example, `@Alice, please check`
 can mention Alice. `@AliceSmith` does not mention Alice. Mentions in code stay
 literal, and broadcasts such as `@all`, `@everyone`, and `@所有人` stay plain text.
 Duplicate names and unavailable rosters also use plain text. The provider roster
