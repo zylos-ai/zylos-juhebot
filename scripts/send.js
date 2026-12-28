@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 
 import { DATA_DIR, readConfig } from '../src/lib/config.js';
-import { MEDIA_LINE, readOutbound, readProcessStdin } from '../src/lib/outbound.js';
+import { readOutbound, readProcessStdin } from '../src/lib/outbound.js';
 import { createOutbox } from '../src/lib/outbox.js';
 import { queueReply } from '../src/lib/send-policy.js';
+
+const LEGACY_MEDIA_LINE = /^\[MEDIA:\w+\].+$/;
 
 try {
   let raw;
   const argv = process.argv.slice(2);
   const request = readOutbound(argv, () => { raw = readProcessStdin(); return raw; });
-  if (argv.length && MEDIA_LINE.test(request.text)) {
+  if (argv.length && LEGACY_MEDIA_LINE.test(request.text)) {
     throw new Error('Attachments require a stdin delivery packet');
   }
   if (process.env.ZYLOS_SYSTEM_SEND === '1') {

@@ -88,6 +88,14 @@ test('C4 delivery suppresses system notices in group and DM and drops SKIP attac
   assert.equal(await f.outbox.next(), undefined);
 });
 
+test('C4 delivery rejects a recipient addressed through a different account alias', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.submit('reply', { endpoint: 'other|to:fake-recipient' }), {
+    code: 1, stderr: /SEND_FAILED .*permission denied/i,
+  });
+  assert.equal(await f.outbox.next(), undefined);
+});
+
 test('legacy argv media markers are rejected before queuing the local path', async t => {
   const f = await fixture(t);
   await assert.rejects(f.submitLegacy('[MEDIA:image]/tmp/x.png'), {
