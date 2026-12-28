@@ -171,9 +171,14 @@ export async function runWithHealthPolling(health, run, {
   schedule = setInterval, cancel = clearInterval,
 } = {}) {
   let pending;
+  let failed = false;
   const poll = () => {
-    pending ??= Promise.resolve().then(() => health.tick())
-      .catch(() => console.warn('Juhebot health check could not complete'))
+    pending ??= (async () => { await health.tick(); })()
+      .then(() => { failed = false; })
+      .catch(error => {
+        if (!failed) console.warn('Juhebot health check could not complete', error?.code ?? '');
+        failed = true;
+      })
       .finally(() => { pending = undefined; });
     return pending;
   };

@@ -172,7 +172,7 @@ test('status failures count only consecutive polls and alert once per failure st
   assert.match(f.notices[0], /Two consecutive/);
 });
 
-test('inconclusive polls keep the last confirmed status and retry after one minute', async t => {
+test('inconclusive polls retain confirmed status and back off after the first retry', async t => {
   const f = await fixture(t);
   const health = f.start();
   const statusFile = path.join(f.directory, 'status.json');
@@ -183,20 +183,28 @@ test('inconclusive polls keep the last confirmed status and retry after one minu
   f.advance(300_000);
   await health.tick();
   assert.equal(await readFile(statusFile, 'utf8'), online);
-  f.advance(59_999);
+  f.advance(19_999);
   await health.tick();
   assert.equal(f.requests.length, 2);
   f.advance(1);
-  f.setStatus('1');
   await health.tick();
   assert.equal(f.requests.length, 3);
+  assert.equal(await readFile(statusFile, 'utf8'), online);
+  assert.match(f.notices[0], /Two consecutive/);
+  f.advance(299_999);
+  await health.tick();
+  assert.equal(f.requests.length, 3);
+  f.advance(1);
+  f.setStatus('1');
+  await health.tick();
+  assert.equal(f.requests.length, 4);
   assert.equal(await f.readStatus(), 'offline');
   const offline = await readFile(statusFile, 'utf8');
   f.advance(300_000);
   f.setStatus(undefined);
   await health.tick();
   assert.equal(await readFile(statusFile, 'utf8'), offline);
-  f.advance(60_000);
+  f.advance(20_000);
   f.setStatus('1');
   await health.tick();
   assert.equal(await f.readStatus(), 'offline');
@@ -233,6 +241,36 @@ test('account polling refreshes status while the sender is blocked', async t => 
     await running;
   }
   assert.equal(cancelled, true);
+});
+
+test('health polling starts before the sender and recovers from failed ticks', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const faults = ['EIO', 'ENOSPC', undefined, 'EACCES'];
+  let calls = 0;
+  let poll;
+  await runWithHealthPolling({
+    async tick() {
+      const code = faults[calls++];
+      if (code) throw Object.assign(new Error('fixture error message'), { code });
+    },
+  }, async () => {
+    assert.equal(calls, 1);
+    await poll();
+    assert.equal(calls, 1);
+    await poll();
+    assert.equal(calls, 2);
+    await poll();
+    assert.equal(calls, 3);
+    await poll();
+    assert.equal(calls, 4);
+  }, {
+    schedule(tick) { poll = tick; },
+    cancel() {},
+  });
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [
+    ['Juhebot health check could not complete', 'EIO'],
+    ['Juhebot health check could not complete', 'EACCES'],
+  ]);
 });
 
 test('polling can discover an offline account and a zero silence threshold disables reminders', async t => {
