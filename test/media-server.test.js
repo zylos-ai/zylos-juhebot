@@ -83,6 +83,14 @@ test('live download tokens support HEAD, Range fallback, concurrency and a disco
 
 test('expired, failed, and pre-restart upload tokens all return 404', async t => {
   const f = await fixture(t);
+  let failedUrl;
+  await assert.rejects(f.stage(async url => {
+    failedUrl = url;
+    assert.equal((await f.request(url)).status, 200);
+    throw new Error('mock upload failure');
+  }), /mock upload failure/);
+  assert.equal((await f.request(failedUrl)).status, 404);
+
   let obsolete;
   await assert.rejects(f.stage(async url => {
     obsolete = url;

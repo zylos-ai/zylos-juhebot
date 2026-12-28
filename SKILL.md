@@ -90,10 +90,12 @@ account replies to that contact with 「消息暂时无法处理，请稍后再�
 
 File and image sends use the component's HTTPS media route. Set
 `publicBaseUrl` in the component configuration or configure an HTTPS public
-address in Core. Juhebot uses Core's `public_url` first, then its domain settings
-when `public_url` is unset. Without an HTTPS address, attachment delivery is
-unavailable. Disable access logging for `/juhebot/media/*` at the reverse proxy
-to keep temporary download URLs out of logs.
+address in Core. When `publicBaseUrl` is unset, Juhebot uses Core's `public_url`,
+then Core's domain settings. Without an HTTPS address, attachment delivery is
+unavailable. Attachments must come from `~/zylos/workspace`, `/tmp` or a component's
+`media` directory. Juhebot refuses a reply with an attachment from anywhere else.
+Disable access logging for `/juhebot/media/*` at the reverse proxy to keep
+temporary download URLs out of logs.
 
 The CDN media flows need real-account validation. Inbound images and files
 currently display a download-failed placeholder while the provider response
