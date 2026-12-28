@@ -5,13 +5,11 @@ import { readOutbound, readProcessStdin } from '../src/lib/outbound.js';
 import { createOutbox } from '../src/lib/outbox.js';
 import { queueReply } from '../src/lib/send-policy.js';
 
-const LEGACY_MEDIA_LINE = /^\[MEDIA:\w+\].+$/;
-
 try {
   let raw;
   const argv = process.argv.slice(2);
   const request = readOutbound(argv, () => { raw = readProcessStdin(); return raw; });
-  if (request.attachments.length === 0 && LEGACY_MEDIA_LINE.test(request.text)) {
+  if (request.attachments.length === 0 && request.text.trimStart().startsWith('[MEDIA:')) {
     throw new Error('Use c4-send --attach to send files');
   }
   if (process.env.ZYLOS_SYSTEM_SEND === '1') {
