@@ -114,7 +114,7 @@ test('C4 stdin delivery rejects a media marker without attachments before queuin
 
 test('C4 stdin delivery rejects a MIME-type media marker without attachments', async t => {
   const f = await fixture(t);
-  await assert.rejects(f.submit('[MEDIA:image/png]/tmp/x.png'), {
+  await assert.rejects(f.submit(' [MEDIA:image/png]/tmp/x.png\ncaption'), {
     code: 1, stderr: /SEND_FAILED Use c4-send --attach to send files/,
   });
   assert.equal(await f.outbox.next(), undefined);
