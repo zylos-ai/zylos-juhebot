@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { groupHistoryLimit } from './lib/access.js';
 import { sendToC4 } from './lib/bridge.js';
 import { DATA_DIR, readConfig } from './lib/config.js';
 import { openDispatchLog } from './lib/dispatch-log.js';
@@ -9,6 +10,10 @@ import { createDispatcher } from './lib/dispatcher.js';
 import { openJournal } from './lib/journal.js';
 import { notifyOwner, readOwnerConfig } from './lib/owner.js';
 import { createReceiver } from './lib/receiver.js';
+import { createApiClient } from './lib/api-client.js';
+import { createOutbox, writeJson } from './lib/outbox.js';
+import { queueReply } from './lib/send-policy.js';
+import { createSenderWorker, lockSender, probeAccount, runSenderLoop } from './lib/sender-worker.js';
 
 export async function main({ port = 3497 } = {}) {
   if (!readConfig().enabled) return;
@@ -66,6 +71,13 @@ export async function main({ port = 3497 } = {}) {
   if (stopping) return;
   console.log('Juhebot callback listener is ready');
 
+  const outbox = createOutbox(DATA_DIR);
+  const history = new Map();
+  const sender = runSender(outbox, history, () => stopping).catch(async () => {
+    console.error('Juhebot stopped the sender after a worker error');
+    await notifyOwner('Juhebot stopped the sender after a worker error. Check the outbox before restarting.')
+      .catch(() => console.warn('Juhebot owner notice failed'));
+  });
   let dispatcher;
   try {
     const log = await openDispatchLog(path.join(DATA_DIR, 'state'), Date.now, async message => {
@@ -74,7 +86,11 @@ export async function main({ port = 3497 } = {}) {
     dispatcher = createDispatcher({
       journal, log, getConfig: readOwnerConfig, getRetentionDays: () => readConfig().journalRetentionDays,
       deliver: sendToC4, notice: notifyOwner,
-      requestRetryNotice: async () => console.warn('Juhebot private message was not stored in Core'),
+      history,
+      requestRetryNotice: async endpoint => queueReply({
+        outbox, directory: DATA_DIR, config: await readOwnerConfig(), endpoint,
+        text: '消息暂时无法处理，请稍后再试。', attachments: [],
+      }),
       handleEvent: async ({ notifyType }) => console.info('Juhebot callback event received', notifyType),
     });
   } catch {
@@ -94,4 +110,41 @@ export async function main({ port = 3497 } = {}) {
     }
     if (!stopping) await delay(1000);
   }
+  await sender;
+}
+
+async function runSender(outbox, history, stopping) {
+  const state = path.join(DATA_DIR, 'state');
+  const call = createApiClient({ getConfig: readConfig, stateDirectory: state });
+  const worker = createSenderWorker({
+    directory: DATA_DIR, outbox, getConfig: readConfig, call, notice: notifyOwner,
+    recordOutgoing(target, text) {
+      const limit = groupHistoryLimit(readConfig().groups?.[target]);
+      if (limit) {
+        history.set(target, [...(history.get(target) ?? []), { user_name: '[Connected Account]', text }].slice(-limit));
+      }
+    },
+  });
+  let nextHeartbeat = 0;
+  let nextProbe = 0;
+  let lastGuid;
+  await runSenderLoop({
+    acquire: () => lockSender(DATA_DIR), stopping, notice: notifyOwner,
+    async tick() {
+      const now = Date.now();
+      if (now >= nextHeartbeat) {
+        await writeJson(path.join(state, 'heartbeat.json'), { time: now });
+        nextHeartbeat = now + 10_000;
+      }
+      const config = readConfig();
+      const guid = config.enabled ? config.account?.guid : undefined;
+      if (guid && (guid !== lastGuid || now >= nextProbe)) {
+        const status = await probeAccount(call, guid);
+        await writeJson(path.join(state, 'status.json'), { guid, status, checkedAt: Date.now() });
+        lastGuid = guid;
+        nextProbe = now + 300_000;
+      }
+      if (!stopping()) await worker.tick();
+    },
+  });
 }

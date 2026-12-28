@@ -6,7 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
 ### Added
+
+- Queue authorized text replies with durable recovery, pacing, and owner notices
+  for failed or uncertain delivery. When Core cannot accept a private message,
+  the connected account tells the contact to try again later. A standalone
+  `[MEDIA:]` line without an attachment is refused; send files with
+  `c4-send --attach`.
 
 - Add authenticated Juhebot callbacks, a durable event journal, and an API client.
 - Dispatch authorized inbound messages with durable disposition records, group history, and explicit owner binding.

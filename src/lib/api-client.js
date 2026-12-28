@@ -26,6 +26,8 @@ function responseOutcome(endpoint, body) {
     return body?.success === false ? 'rejected' : 'unknown';
   }
 
+  // The status passthrough documents a string response with codes 0, 1, and 2.
+  if (endpoint === getStatus && ['0', '1', '2'].includes(body)) return 'sent';
   const ret = body?.baseResponse?.ret;
   if (Number.isInteger(ret) && ret !== 0) return 'rejected';
   if (ret !== 0) return 'unknown';
@@ -43,7 +45,7 @@ function apiError(outcome, message, options) {
 }
 
 export function createApiClient({ getConfig, stateDirectory, transport = fetch, clock = Date.now }) {
-  return async function call({ caller, endpoint, data = {}, confirmedLogin = false }) {
+  return async function call({ caller, endpoint, data = {}, confirmedLogin = false, expectedGuid }) {
     let url;
     let requestBody;
     try {
@@ -61,6 +63,9 @@ export function createApiClient({ getConfig, stateDirectory, transport = fetch, 
         throw new Error('Juhebot API settings are incomplete');
       }
 
+      if (expectedGuid !== undefined && account.guid !== expectedGuid) {
+        throw new Error('Juhebot account changed');
+      }
       const direct = endpoint === testCallback;
       url = new URL(direct ? testCallback : '/open/GuidRequest', api_base);
       if (url.protocol !== 'https:' || url.username || url.password) {
