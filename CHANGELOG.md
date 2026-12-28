@@ -11,15 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Queue authorized text replies with durable recovery, pacing, and owner notices
   for failed or uncertain delivery. When Core cannot accept a private message,
-  the connected account tells the contact to try again later.
+  the connected account tells the contact to try again later. A standalone
+  `[MEDIA:]` line without an attachment is refused; send files with
+  `c4-send --attach`.
 
 - Add authenticated Juhebot callbacks, a durable event journal, and an API client.
 - Dispatch authorized inbound messages with durable disposition records, group history, and explicit owner binding.
-
-### Fixed
-
-- Reject standalone legacy media markers without an attachment so recipients do
-  not receive local file paths. Use `c4-send --attach` to send files.
 
 ### Changed
 - Classify Juhebot API failures by delivery outcome, lock the persistent rate limiter on Linux and macOS, and require callback tokens of at least 32 URL-safe characters.
