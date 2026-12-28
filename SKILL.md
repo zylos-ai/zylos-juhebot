@@ -82,7 +82,8 @@ Keep WeChat replies brief. The sender converts Markdown to plain text and
 queues segments of up to 500 characters. A successful submission confirms that
 the reply is queued. The worker rechecks sending permission and account status
 before each segment. Delivery failures are reported to the configured owner
-alert destination.
+alert destination. When Core cannot accept a private message, the connected
+account replies to that contact with 「消息暂时无法处理，请稍后再试。」.
 
 ## Sending Files
 

@@ -236,7 +236,7 @@ test('queue admission enforces both the estimated wait and the job count', async
   await assert.rejects(f.enqueue(['overflow']), /queue is full/);
 });
 
-test('only unsent replies expire and subsequent expirations are summarized after the notice window', async t => {
+test('only unsent replies expire and expirations are summarized', async t => {
   const f = await fixture(t);
   f.config.jobTtlMinutes = 1;
   const started = await f.enqueue();
@@ -389,6 +389,22 @@ test('idle ticks acquire no queue locks and skip archived job files', async t =>
   assert.equal(locks, 0);
 });
 
+test('a failed outbox cleanup does not stop queued replies or retry on the next tick', async t => {
+  const f = await fixture(t);
+  const job = await f.enqueue(['queued']);
+  let cleanupAttempts = 0;
+  const outbox = { ...f.outbox, prune: async () => {
+    cleanupAttempts += 1;
+    throw Object.assign(new Error('mock cleanup failure'), { code: 'EACCES' });
+  } };
+  const worker = f.worker({ outbox });
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual(f.calls, ['queued']);
+  assert.equal((await f.result(job)).reason, 'sent');
+  assert.equal(cleanupAttempts, 1);
+});
+
 test('an offline queue aggregates whole-job cancellations by reason', async t => {
   const f = await fixture(t);
   const worker = f.worker();
@@ -401,10 +417,15 @@ test('an offline queue aggregates whole-job cancellations by reason', async t =>
   assert.match(f.notices[0], /cancelled 3 queued replies \(account offline or unconfirmed\)/);
   assert.equal(f.notices[0].match(/fake-recipient at /g).length, 3);
   for (const job of jobs) assert.equal((await f.result(job)).segments[0].status, 'cancelled');
-  await f.enqueue(['again']);
+  f.config.dmAllowFrom.push('fake-recipient-again');
+  await f.enqueue(['again'], 'test|to:fake-recipient-again');
   await worker.tick();
   await worker.tick();
   assert.equal(f.notices.length, 1);
+  f.advance(600_000);
+  await worker.tick();
+  assert.equal(f.notices.length, 2);
+  assert.match(f.notices[1], /cancelled 1 queued replies \(account offline or unconfirmed\): fake-recipient-again at /);
 });
 
 test('stale worker status is refreshed before allowing a send', async t => {
